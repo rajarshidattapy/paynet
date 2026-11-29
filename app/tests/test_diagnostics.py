@@ -15,7 +15,9 @@ from paynet.telephony.call_manager import CallType
 from paynet.ui.diagnostics import (MainActivityCallback, MainActivityHelper,
                                    STR_INVALID_AMOUNT, STR_INVALID_PHONE,
                                    STR_ENTER_PHONE_AND_AMOUNT,
-                                   TestConfigurationHelper)
+                                   TEST_SETUP_START_CALL,
+                                   TestConfigurationHelper,
+                                   TestConfigurationScreen)
 
 
 @pytest.fixture
@@ -304,6 +306,52 @@ def test_ussd_flow_reaches_configuration_options_after_25_seconds(diag):
     assert helper.ussd_test_completed is True
     saved = results.get_test_results()
     assert saved.ussdEnabled is True and saved.upi123Enabled is False
+
+
+def test_ussd_return_shows_confirmation_without_waiting_for_timeout(diag):
+    helper = _granted(diag)
+    helper.initialize()
+    helper.initiate_call(CallType.USSD)
+
+    helper.on_app_resumed()
+
+    states = helper.get_test_states()
+    assert not states.showUssdDialog
+    assert states.showUssdConfigurationOptions
+
+
+def test_setup_call_action_reaches_helper_without_prelocking_it(diag):
+    helper = _granted(diag)
+    helper.initialize()
+    screen = TestConfigurationScreen(helper)
+    try:
+        screen._press_scan()
+        start = next(action for action in screen._overlay._actions.children
+                     if action.text == TEST_SETUP_START_CALL)
+        start._on_release_cb()
+
+        assert diag[7] == ["*99#"]
+        states = helper.get_test_states()
+        assert states.ussdTesting and states.showUssdDialog
+    finally:
+        screen.on_destroy()
+
+
+def test_upi_setup_call_action_reaches_helper_without_prelocking_it(diag):
+    helper = diag[0]
+    helper.initialize()
+    screen = TestConfigurationScreen(helper)
+    try:
+        screen._press_contact()
+        start = next(action for action in screen._overlay._actions.children
+                     if action.text == TEST_SETUP_START_CALL)
+        start._on_release_cb()
+
+        assert len(diag[8]) == 1
+        assert diag[8][0][1] == CallType.UPI123
+        assert helper.get_test_states().upi123Testing
+    finally:
+        screen.on_destroy()
 
 
 def test_does_not_work_marks_user_reported_and_confirmation_x_is_not_yet(diag):

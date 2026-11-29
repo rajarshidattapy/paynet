@@ -565,6 +565,11 @@ class LegacyHomeScreen(FloatLayout):
         self._column = BoxLayout(orientation="vertical", spacing=0,
                                  size_hint=(None, None))
         self._column.bind(minimum_height=self._column.setter("height"))
+        # minimum_height is resolved after the first window layout. Re-anchor
+        # whenever that changes; otherwise the column keeps the y-position
+        # calculated for its 100px construction size and its real 1032dp of
+        # content ends up entirely above the Android viewport.
+        self._column.bind(height=self._relayout)
         self.add_widget(self._column)
 
         def spacer(height):

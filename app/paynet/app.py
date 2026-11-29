@@ -21,7 +21,7 @@ from kivy.graphics import Color as KvColor, RoundedRectangle
 from kivy.metrics import dp
 from kivy.uix.floatlayout import FloatLayout
 from kivy.uix.label import Label
-from kivy.uix.screenmanager import Screen, ScreenManager
+from kivy.uix.screenmanager import NoTransition, Screen, ScreenManager
 
 from paynet import onboarding, theme
 from paynet import setup as setup_logic
@@ -117,7 +117,10 @@ class PayNetApp(App):
         appearance = HomeAppearance.read(self.container.prefs)
         bank = self.container.prefs.get("selected_bank", "hdfc")
 
-        sm = ScreenManager()
+        # Kivy defaults to SlideTransition, which renders both screens through
+        # FBOs. Mali/ColorOS can retain an almost-black FBO after a transition,
+        # making otherwise healthy screens look as if the app crashed.
+        sm = ScreenManager(transition=NoTransition())
         home_screen = Screen(name="home")
         self._home_screen = home_screen
         self.home = self._make_home(appearance, results, bank)
@@ -171,6 +174,7 @@ class PayNetApp(App):
         reporter = self.container.install_reporter
         self._diagnostics_helper = TestConfigurationHelper(
             self.container.prefs, self.container.test_results,
+            permission_manager=self.container.permission_manager,
             show_toast=self._show_toast,
             navigate_to_main=lambda: setattr(
                 sm, "current", onboarding.route_after_payments(self.container.prefs)),
@@ -256,6 +260,12 @@ class PayNetApp(App):
         if self.container.bindings is not None:
             self._register_sms_receiver()
         return self._root
+
+    def on_resume(self):
+        """Complete the *99# test promptly after the system USSD UI closes."""
+        helper = getattr(self, "_diagnostics_helper", None)
+        if helper is not None:
+            helper.on_app_resumed()
 
     def _permission_provider(self):
         # Settings parity: live grants from the platform, never stored prefs.

@@ -272,6 +272,17 @@ class TestConfigurationHelper:
             self._cancel(self._upi123_delay_token)
             self._upi123_delay_token = None
 
+    def on_app_resumed(self) -> None:
+        """Show confirmation as soon as Android returns from the USSD UI.
+
+        The timeout remains as a fallback for devices that keep PayNet in the
+        foreground while presenting USSD in a system overlay.
+        """
+        if self.ussd_testing and self.show_ussd_dialog:
+            self._cancel_ussd_timeout()
+            self.show_ussd_dialog = False
+            self.show_ussd_configuration_options = True
+
     def _report_ussd_launch_failure(self) -> None:
         self.dismiss_ussd_dialog()
         self._show_toast(STR_USSD_CALL_FAILED)
@@ -906,10 +917,8 @@ class TestConfigurationScreen(FloatLayout):
             chosen = self._pending_method
             self._pending_method = None
             if chosen == "scan":
-                self._helper.ussd_testing = True
                 self._helper.initiate_call(CallType.USSD)
             elif chosen == "contact":
-                self._helper.upi123_testing = True
                 self._helper.initiate_upi123_test()
             self._refresh()
 

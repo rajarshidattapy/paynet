@@ -2,8 +2,8 @@
 # Copyright 2026 Flowpay
 # Ported from app/src/main/java/com/paynet/app/SetupActivity.kt
 
-"""Setup screen: bank + calling-SIM selection, disclaimer consent and the
-settle-then-advance completion flow.
+"""Setup screen: bank + calling-SIM selection, disclaimer consent and an
+explicit Next action.
 
 DEVIATIONS (recorded in MIGRATION.md): ExposedDropdownMenuBox becomes a Kivy
 Dropdown anchored to the row, the M3 Checkbox is a canvas-drawn box with the
@@ -12,7 +12,6 @@ dropped (ScreenManager default), and navigation to TestConfigurationActivity
 is an injected callback (the destination screen is feature 16).
 """
 
-from kivy.clock import Clock
 from kivy.graphics import Color as KvColor, Line, RoundedRectangle
 from kivy.metrics import dp
 from kivy.uix.boxlayout import BoxLayout
@@ -22,10 +21,10 @@ from kivy.uix.floatlayout import FloatLayout
 from kivy.uix.label import Label
 
 from paynet import theme
-from paynet.setup import (SETUP_SETTLE_MS, SetupAdvanceState, SetupData,
-                          SetupHelper, setup_selection_complete)
+from paynet.setup import SetupData, SetupHelper
 from paynet.ui.home import Glyph
-from paynet.ui.onboarding import OnboardingPage, _left_label, _spacer
+from paynet.ui.onboarding import (OnboardingDialogAction, OnboardingPage,
+                                  _left_label, _spacer)
 
 SETUP_TITLE = "Set up"
 SETUP_SUBTITLE = "Choose the bank and SIM you use for UPI."
@@ -36,6 +35,7 @@ SETUP_SIM_PLACEHOLDER = "Select your primary SIM"
 SETUP_ACCEPT = "I have read and understood the disclaimer."
 SETUP_READ = "Read disclaimer"
 SETUP_HIDE = "Hide disclaimer"
+SETUP_NEXT = "Next"
 DISCLAIMER_TEXT = (
     "PayNet is a free, open-source app. It is not a bank, wallet, or payment "
     "processor, and never holds your money.\n\n"
@@ -182,8 +182,8 @@ class _SelectionRow(ButtonBehavior, BoxLayout):
 
 class SetupScreen(OnboardingPage):
     """SetupActivity content as a screen. State restores from prefs exactly
-    like rememberSaveable reading SharedPreferences; completing the visible
-    fields settles for SETUP_SETTLE_MS and then advances once."""
+    like rememberSaveable reading SharedPreferences; the explicit Next action
+    validates the visible fields and advances once."""
 
     def __init__(self, helper: SetupHelper, prefs, review_setup=False,
                  accent=None, **kwargs):
@@ -199,15 +199,17 @@ class SetupScreen(OnboardingPage):
         self.is_dual_sim_enabled = bool(prefs.get("is_dual_sim_enabled", False))
         self.disclaimer_accepted = bool(prefs.get("disclaimer_accepted", False))
         self.has_advanced = False
-        self.can_advance = not review_setup
         self._editing = set()
-        self._advance_event = None
 
         self.add_content(self._build_heading())
         self.add_content(_spacer(28))
         self.add_content(self._build_selection_card())
         self.add_content(_spacer(16))
         self.add_content(self._build_disclaimer())
+        self.add_content(_spacer(16))
+        self._next = OnboardingDialogAction(
+            SETUP_NEXT, self._submit, accent_theme=self._accent)
+        self.add_content(self._next)
 
     # -- sections ---------------------------------------------------------
 
@@ -325,12 +327,6 @@ class SetupScreen(OnboardingPage):
                          self.is_dual_sim_enabled, self.selected_secondary_sim,
                          self.disclaimer_accepted)
 
-    def _advance_state(self):
-        selection = self._selection()
-        return SetupAdvanceState(
-            selection, setup_selection_complete(selection, self._helper),
-            self.can_advance, self.has_advanced, bool(self._editing))
-
     def _editing_changed(self, editing, tag="dropdown"):
         if editing:
             self._editing.add(tag)
@@ -339,19 +335,13 @@ class SetupScreen(OnboardingPage):
 
     def _on_bank(self, value):
         self.selected_bank = value
-        self.can_advance = True
-        self._maybe_advance()
 
     def _on_sim(self, value):
         self.selected_primary_sim = value
-        self.can_advance = True
-        self._maybe_advance()
 
     def _on_disclaimer(self, value):
         self.disclaimer_accepted = value
         self._checkbox.set_checked(value)
-        self.can_advance = True
-        self._maybe_advance()
 
     def _toggle_disclaimer_copy(self):
         self._disclaimer_expanded = not self._disclaimer_expanded
@@ -373,20 +363,13 @@ class SetupScreen(OnboardingPage):
         self._copy_label.texture_update()
         self._copy_label.height = self._copy_label.texture_size[1] + dp(16)
 
-    # -- auto-advance (SetupAutoAdvance) -------------------------------------
+    # -- explicit completion ------------------------------------------------
 
-    def _maybe_advance(self):
-        state = self._advance_state()
-        if not state.can_proceed():
+    def _submit(self):
+        if self.has_advanced:
             return
-        if self._advance_event is not None:
-            self._advance_event.cancel()
-        self._advance_event = Clock.schedule_once(
-            lambda *_: self._advance_after_settle(state), SETUP_SETTLE_MS / 1000)
-
-    def _advance_after_settle(self, settled_state):
-        self._advance_event = None
-        current = self._advance_state()
-        if current.can_proceed() and current.selection == settled_state.selection:
+        selection = self._selection()
+        if self._helper.validate_form(selection).is_valid:
             self.has_advanced = True
-            self._helper.complete_setup(settled_state.selection)
+            self._next.disabled = True
+        self._helper.complete_setup(selection)

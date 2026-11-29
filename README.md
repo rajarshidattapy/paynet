@@ -38,6 +38,52 @@ Your bank handles the money. PayNet never holds funds and never sees your UPI PI
 
 A declined transaction and a payment that never starts are different problems. India already has payment services that work without mobile data — `*99#` over USSD and UPI 123PAY over a voice call — but finding the right menu, in the right order, mid-payment, is where people give up. PayNet owns that last mile: recipient selection, QR scanning, step guidance and outcome matching, while the bank's flow does the banking.
 
+## High-level system architecture
+
+PayNet is an on-device application; there is no PayNet backend in the payment path. The app prepares and tracks a payment, Android hands the user to the bank's USSD or IVR channel, and an incoming bank SMS is the only source of truth for the final outcome.
+
+```mermaid
+flowchart LR
+    User([User])
+    Rails["Bank and telecom rails<br/>*99# USSD / UPI 123PAY IVR"]
+
+    subgraph Device["Android device"]
+        UI["Kivy UI<br/>QR scanner, pay contact, history"]
+        Flow["Payment flow controllers<br/>validation and call construction"]
+        Session["PaymentSessionManager<br/>payment lifecycle state machine"]
+        Platform["Android platform adapters<br/>camera, contacts, dialler, telephony"]
+        Calls["CallStateCoordinator<br/>call start/end events"]
+        SMS["SMS ingestion<br/>receiver, operation window, parser, deduplication"]
+        Store["TransactionRepository<br/>SQLite history and JSON preferences"]
+        Result["Result UI and notification"]
+
+        UI --> Flow
+        Flow --> Session
+        Flow --> Platform
+        Platform --> Calls
+        Calls --> Session
+        SMS --> Session
+        SMS --> Store
+        Session <--> Store
+        Session --> Result
+        Store --> UI
+        Result --> UI
+    end
+
+    User --> UI
+    Platform -->|"launches USSD or voice call"| Rails
+    Rails -->|"call-state callbacks"| Platform
+    Rails -->|"bank confirmation SMS"| SMS
+```
+
+The design has three important boundaries:
+
+- **Presentation and orchestration:** Kivy screens collect input; flow controllers validate it; `PaymentSessionManager` is the single owner of payment state.
+- **Platform boundary:** Android-specific camera, contact, phone, SMS and notification APIs sit behind adapters, allowing the same business logic to run with safe stand-ins on desktop.
+- **Local data boundary:** transaction summaries and preferences stay in SQLite and JSON files on the device. Raw SMS bodies and the UPI PIN are never stored by PayNet.
+
+Call completion is only a lifecycle signal, never proof of payment. A transaction becomes successful only after the SMS pipeline receives, parses, de-duplicates and matches a bank confirmation to the active payment window. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the detailed state machine, component wiring and failure handling.
+
 ## Engineering notes
 
 **The app does not own the whole flow.** USSD menus and voice calls run outside the app. The hand-off to the dialler is unavoidable, so PayNet provides an on-screen guide during calls. It does not use an accessibility service to read or control another app.

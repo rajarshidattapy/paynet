@@ -10,7 +10,9 @@ from unittest import mock
 
 os.environ.setdefault("KIVY_NO_ARGS", "1")
 
-from paynet.app import AppContainer
+from kivy.uix.screenmanager import NoTransition
+
+from paynet.app import AppContainer, PayNetApp
 from paynet.db.settings import TestResults
 from paynet.payment.initiate import TransferInitiator
 from paynet.payment.session import PaymentSessionManager
@@ -66,6 +68,21 @@ def test_startup_sweeps_stale_pending_rows_once(tmp_path):
             PaymentSessionManager, "reconcile_stale_pending") as sweep:
         AppContainer(str(tmp_path))
     sweep.assert_called_once_with()
+
+
+def test_app_navigation_avoids_fbo_transitions_on_android_gpus(tmp_path):
+    app = PayNetApp(data_dir=str(tmp_path))
+    app.build()
+
+    assert isinstance(app.sm.transition, NoTransition)
+
+
+def test_diagnostics_uses_the_container_live_permission_manager(tmp_path):
+    app = PayNetApp(data_dir=str(tmp_path))
+    app.build()
+
+    assert app._diagnostics_helper._permission_manager \
+        is app.container.permission_manager
 
 
 # --- pay-contact initiator ---------------------------------------------------
@@ -166,6 +183,39 @@ def test_request_phone_permissions_asks_for_the_whole_phone_group():
     requester.request_phone_permissions()
 
     assert asked == [tuple(PermissionConstants.PHONE_PERMISSIONS)]
+
+
+def test_runtime_permission_dialog_is_dispatched_to_android_ui_thread(monkeypatch):
+    import sys
+    from types import ModuleType
+
+    import paynet.platform.android as android
+
+    pending = []
+    requested = []
+    results = []
+    android_package = ModuleType("android")
+    android_package.__path__ = []
+    permissions_module = ModuleType("android.permissions")
+
+    def fake_request_permissions(permissions, callback):
+        requested.append(list(permissions))
+        callback(permissions, [True for _permission in permissions])
+
+    permissions_module.request_permissions = fake_request_permissions
+    monkeypatch.setitem(sys.modules, "android", android_package)
+    monkeypatch.setitem(sys.modules, "android.permissions", permissions_module)
+
+    requester = android.AndroidPermissionRequester(ui_runner=pending.append)
+    requester.request(
+        ["android.permission.CALL_PHONE"], results.append
+    )
+
+    assert requested == []
+    assert len(pending) == 1
+    pending[0]()
+    assert requested == [["android.permission.CALL_PHONE"]]
+    assert results == [True]
 
 
 # --- result notification ------------------------------------------------------

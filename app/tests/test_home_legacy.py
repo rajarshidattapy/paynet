@@ -81,6 +81,13 @@ def test_black_canvas():
     assert screen._bg_rect is not None
 
 
+def test_late_column_height_keeps_classic_content_top_aligned():
+    """Android resolves BoxLayout.minimum_height after the first layout."""
+    screen = _screen(size=(1080, 2290), pos=(0, 0))
+    screen._column.height = screen.height + 500
+    assert screen._column.top == screen.top
+
+
 # -- action button states ---------------------------------------------------
 
 

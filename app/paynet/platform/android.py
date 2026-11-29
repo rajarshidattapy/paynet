@@ -95,26 +95,33 @@ class AndroidPermissionRequester:
     `on_result` receives the all-granted boolean, matching the Kotlin
     ActivityResultContracts.RequestMultiplePermissions aggregation."""
 
+    def __init__(self, ui_runner: Optional[Callable[[Callable], None]] = None):
+        self._ui_runner = ui_runner or self._run_on_android_ui_thread
+
+    @staticmethod
+    def _run_on_android_ui_thread(callback: Callable) -> None:
+        # Kivy callbacks execute on SDL's render thread, while Android's
+        # permission controller must be opened from the Activity/UI thread.
+        # Some ColorOS versions abort inside HWUI instead of raising a useful
+        # Java exception when requestPermissions is called off-thread.
+        from android.runnable import run_on_ui_thread  # type: ignore
+        run_on_ui_thread(callback)()
+
     def request(self, permissions, on_result: Callable[[bool], None]) -> None:
-        ActivityCompat = autoclass("androidx.core.app.ActivityCompat")
-        from android import activity as _activity_module  # type: ignore
+        from android.permissions import request_permissions  # type: ignore
 
-        code = 4101
+        requested_permissions = list(permissions)
 
-        def _on_request_permissions_result(request_code, _perms, grant_results):
-            if request_code != code:
-                return
-            _activity_module.unbind(on_request_permissions_result=_handler)
-            PackageManager = autoclass("android.content.pm.PackageManager")
-            granted = (len(grant_results) > 0 and all(
-                result == PackageManager.PERMISSION_GRANTED
-                for result in grant_results))
-            on_result(granted)
+        def _on_request_permissions_result(_permissions, grant_results):
+            on_result(bool(grant_results) and all(grant_results))
 
-        _handler = _on_request_permissions_result
-        _activity_module.bind(on_request_permissions_result=_handler)
-        ActivityCompat.requestPermissions(
-            _activity(), list(permissions), code)
+        # Use p4a's PermissionsCallback bridge rather than android.activity:
+        # recent p4a versions expose only new-intent/activity-result events
+        # there, so binding on_request_permissions_result raises and exits the
+        # whole Kivy application. The supported permissions module owns the
+        # Java callback and request-code lifecycle.
+        self._ui_runner(lambda: request_permissions(
+            requested_permissions, _on_request_permissions_result))
 
     def request_phone_permissions(self) -> None:
         """The phone group (CALL_PHONE, READ_PHONE_STATE, ANSWER_PHONE_CALLS,

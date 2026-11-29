@@ -15,6 +15,7 @@ from paynet.db.settings import PrefsStore, TestResults, TestResultsManager
 from paynet.repository import TransactionRepository
 from paynet.setup import SetupAdvanceState, SetupData, SetupHelper
 from paynet.ui.home_appearance import HomeAppearance
+from paynet.ui.setup import SETUP_NEXT, SetupScreen
 
 
 @pytest.fixture
@@ -52,6 +53,32 @@ def seed_readiness(prefs, results):
     results.save_test_results(CONFIRMED)
     prefs.put("test_configuration_completed", True)
     prefs.put("user_reported_ussd_not_working", True)
+
+
+def test_setup_has_an_explicit_next_and_does_not_advance_on_selection(
+        prefs, results):
+    helper, callback = make_helper(prefs, results)
+    screen = SetupScreen(helper, prefs)
+
+    screen._on_bank("sbi")
+    screen._on_sim("airtel")
+    screen._on_disclaimer(True)
+
+    assert screen._next.text == SETUP_NEXT
+    assert callback.navigation_count == 0
+    screen._next._on_release_cb()
+    assert callback.navigation_count == 1
+    assert prefs.get("setup_completed", False)
+
+
+def test_setup_next_reports_the_first_missing_field(prefs, results):
+    helper, callback = make_helper(prefs, results)
+    screen = SetupScreen(helper, prefs)
+
+    screen._next._on_release_cb()
+
+    assert callback.navigation_count == 0
+    assert callback.messages == ["Please accept the disclaimer to proceed"]
 
 
 # --- OnboardingFlowTest --------------------------------------------------------
