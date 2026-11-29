@@ -94,6 +94,15 @@ jobs:
       - name: Install build packages
         run: sudo bash scripts/android/setup-wsl.sh
 
+      # python-for-android's Gradle (8.14) cannot run on the runner's default
+      # JDK 25 ("Unsupported class file major version 69"); build with 17,
+      # the same JDK as the local WSL builds.
+      - name: Use JDK 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
       - name: Cache Android SDK and NDK
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
