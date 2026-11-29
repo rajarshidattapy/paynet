@@ -35,10 +35,14 @@ source.exclude_patterns = render_*.py
 version = 1.0.0-sms
 
 # (list) Application requirements
-# pyjnius powers the platform bindings in paynet/platform/android.py;
-# pillow decodes gallery-picked QR images; zxing-cpp is NOT used (decode runs
-# through the Android ZXing binding on device, injected on desktop).
-requirements = python3,kivy,pyjnius,pillow
+# Pin both the target interpreter and python-for-android's host interpreter.
+# Without this, a current Ubuntu host selects Python 3.14, whose packaging
+# environment is not yet compatible with this Buildozer/python-for-android
+# toolchain. Keep the two versions equal (per python-for-android's docs).
+# pyjnius powers the platform bindings in paynet/platform/android.py; pillow
+# decodes gallery-picked QR images; zxing-cpp is NOT used (decode runs through
+# the Android ZXing binding on device, injected on desktop).
+requirements = python3==3.11.11,hostpython3==3.11.11,kivy,pyjnius,pillow
 
 # (str) Supported orientation (one of landscape, sensorLandscape, portrait or all)
 # Parity: the Kotlin QR/history/settings screens lock portrait.

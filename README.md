@@ -84,8 +84,9 @@ SDK and NDK (several GB, 20-60 minutes) and asks you to accept the SDK
 licenses; add `-SkipSetup` on later runs, or `-NoInstall` to build only. The
 build runs from a copy in the Linux filesystem (`~/paynet-build`), because
 builds on mounted Windows drives are slow and trip over file permissions, and
-it pins Python 3.11 with `uv` (buildozer's toolchain does not work with the
-Python 3.14 that recent Ubuntu releases ship).
+it pins the Buildozer and Android Python environments to Python 3.11
+(the toolchain does not work with the Python 3.14 that recent Ubuntu releases
+ship).
 
 To install an APK without a cable, send it to the phone and open it, allowing
 installs from that source when asked.
