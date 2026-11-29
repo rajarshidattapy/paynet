@@ -39,8 +39,13 @@ class TransferInitiator:
         on_setup_required: Callable[[], None] = lambda: None,
         place_call: Optional[Callable[[str, str], bool]] = None,
         detector=None,
+        is_ready: Optional[Callable[[], bool]] = None,
     ) -> None:
+        """is_ready: when given, decides whether pay-by-contact may start
+        (the app passes "setup is done"); otherwise the saved UPI 123Pay
+        test result decides, as in the Kotlin original."""
         self._detector = detector
+        self._is_ready = is_ready
         self._test_results = test_results
         self._session_manager = session_manager
         self._show_toast = show_toast
@@ -71,8 +76,12 @@ class TransferInitiator:
     def can_initiate_transfer(self, phone_number: str, amount: str) -> bool:
         if not self.is_transfer_input_valid(phone_number, amount):
             return False
-        results = self._test_results.get_test_results()
-        if not (results and results.upi123Enabled):
+        if self._is_ready is not None:
+            ready = bool(self._is_ready())
+        else:
+            results = self._test_results.get_test_results()
+            ready = bool(results and results.upi123Enabled)
+        if not ready:
             # Kotlin: navigateToTestConfiguration().
             self._on_setup_required()
             return False

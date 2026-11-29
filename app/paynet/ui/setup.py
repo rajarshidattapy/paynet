@@ -2,8 +2,9 @@
 # Copyright 2026 Flowpay
 # Ported from app/src/main/java/com/paynet/app/SetupActivity.kt
 
-"""Setup screen: bank + calling-SIM selection, disclaimer consent and an
-explicit Next action.
+"""Setup screen: the user's UPI ID, bank + calling-SIM selection,
+disclaimer consent and an explicit Next action. Shown once on first launch
+(and after Clear App Data); afterwards the values are changed in Settings.
 
 DEVIATIONS (recorded in MIGRATION.md): ExposedDropdownMenuBox becomes a Kivy
 Dropdown anchored to the row, the M3 Checkbox is a canvas-drawn box with the
@@ -19,15 +20,20 @@ from kivy.uix.button import Button, ButtonBehavior
 from kivy.uix.dropdown import DropDown
 from kivy.uix.floatlayout import FloatLayout
 from kivy.uix.label import Label
+from kivy.uix.textinput import TextInput
 
 from paynet import theme
-from paynet.setup import SetupData, SetupHelper
+from paynet.setup import SetupData, SetupHelper, get_upi_id
 from paynet.ui.home import Glyph
 from paynet.ui.onboarding import (OnboardingDialogAction, OnboardingPage,
                                   _left_label, _spacer)
 
 SETUP_TITLE = "Set up"
-SETUP_SUBTITLE = "Choose the bank and SIM you use for UPI."
+SETUP_SUBTITLE = "Enter your UPI ID and choose the bank and SIM you use for UPI."
+SETUP_UPI_LABEL = "UPI ID"
+SETUP_UPI_PLACEHOLDER = "e.g. yourname@okaxis"
+SETUP_UPI_HELP = ("Your own UPI ID: name or mobile, then @, then your bank's "
+                  "handle. Like 9876543210@ybl or priya.s@okhdfcbank.")
 SETUP_BANK_LABEL = "Bank"
 SETUP_BANK_PLACEHOLDER = "Choose your bank"
 SETUP_SIM_LABEL = "Primary SIM"
@@ -96,6 +102,67 @@ class _CheckBox(ButtonBehavior, FloatLayout):
     def on_release(self):
         if self._on_change is not None:
             self._on_change(not self.checked)
+
+
+class UpiIdField(BoxLayout):
+    """Leading accent icon, label, and a single-line UPI ID text field.
+    Shared by the setup card and the Settings UPI ID sheet."""
+
+    def __init__(self, value="", accent=None, label=SETUP_UPI_LABEL,
+                 on_change=None, **kwargs):
+        kwargs.setdefault("orientation", "horizontal")
+        kwargs.setdefault("size_hint", (1, None))
+        kwargs.setdefault("height", dp(126))
+        kwargs.setdefault("spacing", dp(12))
+        kwargs.setdefault("padding", (dp(18), dp(14), dp(18), dp(10)))
+        super().__init__(**kwargs)
+        accent = accent or theme.VIOLET_ACCENT_THEME
+        self._on_change = on_change
+
+        icon_holder = FloatLayout(size_hint=(None, None), size=(dp(22), dp(22)),
+                                  pos_hint={"top": 1})
+        icon_holder.add_widget(Glyph("at", accent.primary,
+                                     size_hint=(1, 1), pos_hint={"x": 0, "y": 0}))
+        self.add_widget(icon_holder)
+
+        texts = BoxLayout(orientation="vertical", size_hint=(1, 1), spacing=dp(2))
+        title = _left_label(label, 17, theme.TEXT_WHITE)
+        title.bold = True
+        title.size_hint_y = None
+        title.height = dp(22)
+        texts.add_widget(title)
+        self.input = TextInput(
+            text=value, hint_text=SETUP_UPI_PLACEHOLDER,
+            hint_text_color=theme.ONBOARDING_SECONDARY,
+            foreground_color=theme.TEXT_WHITE,
+            cursor_color=accent.primary,
+            font_size="15sp", multiline=False, write_tab=False,
+            background_color=(0, 0, 0, 0),
+            background_normal="", background_active="",
+            padding=[0, dp(8), 0, dp(8)],
+            input_type="mail", keyboard_suggestions=False)
+        self.input.size_hint_y = None
+        self.input.height = dp(40)
+        self.input.bind(text=lambda _w, text: self._changed(text))
+        texts.add_widget(self.input)
+        help_label = _left_label(SETUP_UPI_HELP, 12, theme.ONBOARDING_SECONDARY)
+        help_label.valign = "top"
+        help_label.size_hint_y = None
+        help_label.height = dp(34)
+        texts.add_widget(help_label)
+        self.add_widget(texts)
+
+    @property
+    def text(self):
+        return self.input.text
+
+    def _changed(self, text):
+        # No spaces in a VPA: drop them as they are typed or pasted.
+        if " " in text:
+            self.input.text = text.replace(" ", "")
+            return
+        if self._on_change is not None:
+            self._on_change(text)
 
 
 class _SelectionRow(ButtonBehavior, BoxLayout):
@@ -191,6 +258,7 @@ class SetupScreen(OnboardingPage):
         self._accent = accent or theme.VIOLET_ACCENT_THEME
         self._helper = helper
         self._prefs = prefs
+        self.upi_id = get_upi_id(prefs)
         self.selected_bank = prefs.get("selected_bank", "") or ""
         self.selected_primary_sim = prefs.get("selected_primary_sim", "") or ""
         # Preserve older installations' hidden SIM preferences without making
@@ -250,19 +318,17 @@ class SetupScreen(OnboardingPage):
                   height=lambda w, h: setattr(card, "height", h),
                   width=lambda w, wd: setattr(card, "width", wd))
 
+        self._upi_field = UpiIdField(self.upi_id, accent=self._accent,
+                                     on_change=self._on_upi_id)
+        rows.add_widget(self._upi_field)
+        rows.add_widget(self._make_divider())
+
         self._bank_row = _SelectionRow(
             "bank", SETUP_BANK_LABEL, self._helper.get_banks(),
             self.selected_bank, self._on_bank, self._editing_changed,
             accent=self._accent, placeholder=SETUP_BANK_PLACEHOLDER)
         rows.add_widget(self._bank_row)
-
-        divider = FloatLayout(size_hint=(1, None), height=dp(1))
-        with divider.canvas:
-            KvColor(1, 1, 1, 0.08)
-            divider._line = RoundedRectangle(pos=(0, 0), size=(0, dp(0.5)),
-                                             radius=[0])
-        divider.bind(pos=self._layout_divider, size=self._layout_divider)
-        rows.add_widget(divider)
+        rows.add_widget(self._make_divider())
 
         self._sim_row = _SelectionRow(
             "sim", SETUP_SIM_LABEL, self._helper.get_sim_carriers(),
@@ -275,6 +341,15 @@ class SetupScreen(OnboardingPage):
                   x=lambda w, _: setattr(rows, "x", w.x),
                   y=lambda w, _: setattr(rows, "y", w.y))
         return card
+
+    def _make_divider(self):
+        divider = FloatLayout(size_hint=(1, None), height=dp(1))
+        with divider.canvas:
+            KvColor(1, 1, 1, 0.08)
+            divider._line = RoundedRectangle(pos=(0, 0), size=(0, dp(0.5)),
+                                             radius=[0])
+        divider.bind(pos=self._layout_divider, size=self._layout_divider)
+        return divider
 
     @staticmethod
     def _layout_divider(divider, *_):
@@ -325,13 +400,16 @@ class SetupScreen(OnboardingPage):
     def _selection(self):
         return SetupData(self.selected_bank, self.selected_primary_sim,
                          self.is_dual_sim_enabled, self.selected_secondary_sim,
-                         self.disclaimer_accepted)
+                         self.disclaimer_accepted, upi_id=self.upi_id)
 
     def _editing_changed(self, editing, tag="dropdown"):
         if editing:
             self._editing.add(tag)
         else:
             self._editing.discard(tag)
+
+    def _on_upi_id(self, value):
+        self.upi_id = value
 
     def _on_bank(self, value):
         self.selected_bank = value

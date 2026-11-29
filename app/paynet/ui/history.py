@@ -384,9 +384,18 @@ class HistoryScreen(FloatLayout):
 
         self.bind(size=self._relayout, pos=self._relayout)
         self._relayout()
-        self._vm.history_state.subscribe(lambda _state: self._apply_state())
-        self._vm.error.subscribe(self._on_error)
+        self._unsubscribers = [
+            self._vm.history_state.subscribe(lambda _state: self._apply_state()),
+            self._vm.error.subscribe(self._on_error),
+        ]
         self._apply_state()
+
+    def dispose(self):
+        """Stop listening to the view model (the screen is being replaced,
+        e.g. after a colour theme change)."""
+        for unsubscribe in self._unsubscribers:
+            unsubscribe()
+        self._unsubscribers = []
 
     # -- layout ---------------------------------------------------------------
 

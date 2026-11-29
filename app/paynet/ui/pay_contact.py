@@ -35,9 +35,11 @@ STR_TRANSFER = "Transfer"
 STR_CANCEL = "Cancel"
 STR_RECIPIENT = "Paying %s"
 STR_MOBILE_LABEL = "Mobile number"
-STR_MOBILE_HINT = "10 digits"
+STR_MOBILE_HINT = "e.g. 9876543210"
+STR_MOBILE_HELP = "10-digit mobile number. +91, 0 and spaces are removed for you."
 STR_AMOUNT_LABEL = "Amount (₹)"
-STR_AMOUNT_HINT = "Enter amount"
+STR_AMOUNT_HINT = "e.g. 250"
+STR_AMOUNT_HELP = "Whole rupees only, ₹1 to ₹4,999 per payment."
 STR_CHOOSE_CONTACT = "Choose a contact"
 STR_CONTACTS_PERMISSION_TITLE = "Choose from contacts"
 STR_CONTACTS_PERMISSION_BODY = "Allow contacts access to choose someone by name."
@@ -187,7 +189,9 @@ class _DialogCard(FloatLayout):
     trailing action links."""
 
     def __init__(self, title: str, actions, content, palette,
-                 width=None, height=None, **kwargs):
+                 width=None, height=None, fit_content=False, **kwargs):
+        """fit_content: grow and shrink with the content's height (e.g. a
+        validation message appearing) instead of a fixed height."""
         super().__init__(**kwargs)
         self.size_hint = (None, None)
         self.size = (width or dp(340), height or dp(320))
@@ -216,6 +220,13 @@ class _DialogCard(FloatLayout):
                 text, callback, font_size="14sp", bold=True, color=color,
                 halign="center", size_hint_x=None, width=dp(width_hint)))
         col.add_widget(actions_row)
+        if fit_content:
+            def _fit(*_):
+                # padding top+bottom, title, actions, two gaps.
+                self.height = (dp(40) + title_label.height + content.height
+                               + actions_row.height + 2 * col.spacing)
+            content.bind(height=_fit)
+            _fit()
 
 
 class _Field(FloatLayout):
@@ -223,11 +234,18 @@ class _Field(FloatLayout):
     input. The error state recolors the outline."""
 
     HEIGHT = 64
+    HELP_HEIGHT = 30
 
-    def __init__(self, label, hint, palette, numeric=False, **kwargs):
-        super().__init__(size_hint_y=None, height=dp(self.HEIGHT), **kwargs)
+    def __init__(self, label, hint, palette, numeric=False, help_text=None,
+                 **kwargs):
+        """help_text: a short line under the field spelling out the format
+        the field accepts."""
+        self.field_height = self.HEIGHT + (self.HELP_HEIGHT if help_text else 0)
+        super().__init__(size_hint_y=None, height=dp(self.field_height),
+                         **kwargs)
         self._palette = palette
         self._error = False
+        self._help_offset = dp(self.HELP_HEIGHT) if help_text else 0
         caption = _left_label(label, "12sp", theme.TEXT_LIGHT_GRAY)
         caption.size_hint = (None, None)
         caption.height = dp(18)
@@ -245,9 +263,16 @@ class _Field(FloatLayout):
             background_normal="", background_active="",
             padding=[dp(12), dp(10)],
             input_filter="int" if numeric else None,
-            size_hint=(None, None),
-            pos_hint={"x": 0, "y": 0})
+            size_hint=(None, None))
         self.add_widget(self.input)
+        self.help_label = None
+        if help_text:
+            self.help_label = _left_label(help_text, "11sp",
+                                          theme.TEXT_LIGHT_GRAY)
+            self.help_label.size_hint = (None, None)
+            self.help_label.height = dp(self.HELP_HEIGHT)
+            self.help_label.valign = "top"
+            self.add_widget(self.help_label)
         with self.canvas.before:
             Color(rgba=theme.LIGHT_GRAY)
             self._outline = RoundedRectangle(radius=[dp(8)])
@@ -258,9 +283,14 @@ class _Field(FloatLayout):
 
     def _layout(self, *_):
         field_h = dp(40)
+        field_y = self.y + self._help_offset
         self.input.size = (self.width, field_h)
+        self.input.pos = (self.x, field_y)
+        if self.help_label is not None:
+            self.help_label.width = self.width
+            self.help_label.pos = (self.x + dp(2), self.y)
         # Outline: rounded rect drawn as two rects is overkill; use a Line.
-        self._outline.pos = self.pos
+        self._outline.pos = (self.x, field_y)
         self._outline.size = (self.width, field_h)
 
     def _focus(self, _input, focus):
@@ -278,7 +308,8 @@ class _Field(FloatLayout):
             Color(rgba=(theme.STATUS_ERROR if self._error
                         else theme.OUTLINE_GRAY if self.input.focus
                         else theme.LIGHT_GRAY))
-            Line(rounded_rectangle=(self.x, self.y, self.width, dp(40), dp(8)),
+            Line(rounded_rectangle=(self.x, self.y + self._help_offset,
+                                    self.width, dp(40), dp(8)),
                  width=dp(1.2))
         self.bind(pos=lambda w, _: self._redraw_outline(),
                   size=lambda w, _: self._redraw_outline())
@@ -318,14 +349,18 @@ class PayContactDialog(FloatLayout):
         self._recipient_card = FloatLayout(size_hint_y=None, height=0)
         fields.add_widget(self._recipient_card)
 
-        phone_row = BoxLayout(orientation="horizontal", spacing=dp(8),
-                              size_hint_y=None, height=dp(_Field.HEIGHT))
         self.phone_field = _Field(STR_MOBILE_LABEL, STR_MOBILE_HINT,
-                                  self._palette, numeric=False)
+                                  self._palette, numeric=False,
+                                  help_text=STR_MOBILE_HELP)
+        phone_row = BoxLayout(orientation="horizontal", spacing=dp(8),
+                              size_hint_y=None,
+                              height=dp(self.phone_field.field_height))
         self.phone_field.input.bind(text=self._phone_changed)
         phone_row.add_widget(self.phone_field)
+        # The contact button lines up with the input box, above the help.
         pick_anchor = AnchorLayout(anchor_y="bottom", size_hint_x=None,
-                                   width=dp(48))
+                                   width=dp(48),
+                                   padding=(0, 0, 0, dp(_Field.HELP_HEIGHT)))
         self._pick_button = _IconButton(
             (*self._palette.accent[:3], 0.2), "person", self._palette.accent,
             glyph_scale=0.55, radius=8, on_press=self.choose_contact,
@@ -335,7 +370,8 @@ class PayContactDialog(FloatLayout):
         fields.add_widget(phone_row)
 
         self.amount_field = _Field(STR_AMOUNT_LABEL, STR_AMOUNT_HINT,
-                                   self._palette, numeric=True)
+                                   self._palette, numeric=True,
+                                   help_text=STR_AMOUNT_HELP)
         self.amount_field.input.bind(text=self._amount_changed)
         fields.add_widget(self.amount_field)
 
@@ -355,7 +391,7 @@ class PayContactDialog(FloatLayout):
                 (STR_TRANSFER, self._palette.accent, self._confirm),
             ],
             content=fields, palette=self._palette,
-            width=dp(340), height=dp(300))
+            width=dp(340), fit_content=True)
         self._anchor.add_widget(self._card)
         self._refresh_actions()
 

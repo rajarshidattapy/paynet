@@ -45,7 +45,8 @@ def make_helper(prefs, results, callback=None):
     return SetupHelper(prefs, results, callback.toast, callback.navigate), callback
 
 
-SETUP = SetupData("sbi", "airtel", True, "vodafone", True)
+UPI_ID = "me@okaxis"
+SETUP = SetupData("sbi", "airtel", True, "vodafone", True, upi_id=UPI_ID)
 CONFIRMED = TestResults(ussdEnabled=True, upi123Enabled=True, timestamp=123)
 
 
@@ -60,6 +61,7 @@ def test_setup_has_an_explicit_next_and_does_not_advance_on_selection(
     helper, callback = make_helper(prefs, results)
     screen = SetupScreen(helper, prefs)
 
+    screen._upi_field.input.text = UPI_ID
     screen._on_bank("sbi")
     screen._on_sim("airtel")
     screen._on_disclaimer(True)
@@ -69,6 +71,8 @@ def test_setup_has_an_explicit_next_and_does_not_advance_on_selection(
     screen._next._on_release_cb()
     assert callback.navigation_count == 1
     assert prefs.get("setup_completed", False)
+    assert setup_logic.get_upi_id(prefs) == UPI_ID
+    assert setup_logic.is_setup_completed(prefs)
 
 
 def test_setup_next_reports_the_first_missing_field(prefs, results):
@@ -152,10 +156,10 @@ def test_after_payments_routes_to_the_unfinished_introduction(prefs):
 def test_each_bank_or_sim_context_change_invalidates_readiness(prefs, results):
     helper, callback = make_helper(prefs, results)
     changes = [
-        SetupData("hdfc", "airtel", True, "vodafone", True),
-        SetupData("sbi", "bsnl", True, "vodafone", True),
-        SetupData("sbi", "airtel", False, "vodafone", True),
-        SetupData("sbi", "airtel", True, "jio", True),
+        SetupData("hdfc", "airtel", True, "vodafone", True, upi_id=UPI_ID),
+        SetupData("sbi", "bsnl", True, "vodafone", True, upi_id=UPI_ID),
+        SetupData("sbi", "airtel", False, "vodafone", True, upi_id=UPI_ID),
+        SetupData("sbi", "airtel", True, "jio", True, upi_id=UPI_ID),
     ]
     for changed in changes:
         helper.save_setup_data(SETUP)
@@ -211,7 +215,7 @@ def test_hidden_legacy_secondary_choices_never_block(prefs, results):
     prefs.put("home_monochrome", False)
     for secondary in ("", "retired-carrier", SETUP.selected_primary_sim):
         legacy = SetupData(SETUP.selected_bank, SETUP.selected_primary_sim,
-                           True, secondary, True)
+                           True, secondary, True, upi_id=UPI_ID)
         helper.save_setup_data(legacy)
         seed_readiness(prefs, results)
 
@@ -256,7 +260,7 @@ def test_changed_setup_leaves_history_and_unrelated_settings_untouched(prefs, re
         transactionId="history-1", amount="125", status="PENDING",
         bankName="State Bank of India", smsExcerpt=""))
 
-    helper.complete_setup(SetupData("hdfc", "airtel", True, "vodafone", True))
+    helper.complete_setup(SetupData("hdfc", "airtel", True, "vodafone", True, upi_id=UPI_ID))
 
     assert results.get_test_results() is None
     assert prefs.get("appearance_selection") == "classic"
@@ -272,7 +276,7 @@ def test_invalid_setup_keeps_existing_context_and_reports_the_error(prefs, resul
     helper.save_setup_data(SETUP)
     seed_readiness(prefs, results)
 
-    helper.complete_setup(SetupData("", "airtel", True, "vodafone", True))
+    helper.complete_setup(SetupData("", "airtel", True, "vodafone", True, upi_id=UPI_ID))
 
     assert results.get_test_results() == CONFIRMED
     assert prefs.get("selected_bank") == "sbi"
@@ -287,11 +291,11 @@ def test_invalid_setup_keeps_existing_context_and_reports_the_error(prefs, resul
 
 def test_only_visible_bank_calling_sim_and_consent_determine_completion(prefs, results):
     helper, callback = make_helper(prefs, results)
-    selection = SetupData("sbi", "airtel", False, "", True)
+    selection = SetupData("sbi", "airtel", False, "", True, upi_id=UPI_ID)
     for dual in (False, True):
         for secondary in ("", "retired-carrier", "airtel", "vodafone"):
             legacy = SetupData(selection.selected_bank, selection.selected_primary_sim,
-                               dual, secondary, True)
+                               dual, secondary, True, upi_id=UPI_ID)
             assert setup_logic.setup_selection_complete(legacy, helper)
             assert SetupHelper.validate_form(legacy).is_valid
     assert callback.navigation_count == 0
@@ -300,18 +304,18 @@ def test_only_visible_bank_calling_sim_and_consent_determine_completion(prefs, r
 
 def test_hidden_legacy_choices_cannot_replace_a_valid_selection(prefs, results):
     helper, _ = make_helper(prefs, results)
-    legacy = SetupData("sbi", "airtel", True, "retired-carrier", True)
+    legacy = SetupData("sbi", "airtel", True, "retired-carrier", True, upi_id=UPI_ID)
     invalid = [
-        SetupData("", "airtel", True, "retired-carrier", True),
-        SetupData("retired-bank", "airtel", True, "retired-carrier", True),
-        SetupData("sbi", "", True, "retired-carrier", True),
-        SetupData("sbi", "retired-carrier", True, "retired-carrier", True),
-        SetupData("sbi", "airtel", True, "retired-carrier", False),
+        SetupData("", "airtel", True, "retired-carrier", True, upi_id=UPI_ID),
+        SetupData("retired-bank", "airtel", True, "retired-carrier", True, upi_id=UPI_ID),
+        SetupData("sbi", "", True, "retired-carrier", True, upi_id=UPI_ID),
+        SetupData("sbi", "retired-carrier", True, "retired-carrier", True, upi_id=UPI_ID),
+        SetupData("sbi", "airtel", True, "retired-carrier", False, upi_id=UPI_ID),
     ]
     for incomplete in invalid:
         assert not setup_logic.setup_selection_complete(incomplete, helper)
     assert not SetupHelper.validate_form(
-        SetupData("sbi", "airtel", True, "retired-carrier", False)).is_valid
+        SetupData("sbi", "airtel", True, "retired-carrier", False, upi_id=UPI_ID)).is_valid
 
 
 # --- Scan-to-pay gates (SetupHelper companion) -------------------------------------

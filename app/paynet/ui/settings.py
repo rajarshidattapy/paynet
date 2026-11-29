@@ -15,6 +15,7 @@ are injected callbacks (platform wiring is feature 17), and LazyColumn is a
 ScrollView + column.
 """
 
+from kivy.clock import Clock
 from kivy.graphics import Color as KvColor, RoundedRectangle
 from kivy.metrics import dp
 from kivy.uix.boxlayout import BoxLayout
@@ -44,6 +45,12 @@ HOME_MONOCHROME = "Black & White"
 HOME_BLUE = "OG Blue"
 ROW_BANK = "Bank"
 ROW_SIM = "Primary SIM"
+ROW_UPI_ID = "UPI ID"
+ROW_UPI_ID_EMPTY = "Not set"
+ROW_PAYMENT_CHECK = "Test payment methods"
+ROW_PAYMENT_CHECK_SUMMARY = "Optional *99# and UPI 123Pay check"
+SHEET_UPI_SAVE = "Save"
+SHEET_UPI_INVALID = "Enter a valid UPI ID, like name@okbank"
 ROW_VERSION = "Version"
 ROW_PRIVACY = "Privacy"
 ROW_PRIVACY_SUMMARY = "Your data and app permissions"
@@ -350,10 +357,12 @@ class SettingsScreen(FloatLayout):
                  on_appearance_changed=None, on_open_privacy=None,
                  on_open_link=None, permission_provider=None,
                  install_reporter_configured=None, on_open_install_count=None,
-                 accent=None, **kwargs):
+                 on_open_diagnostics=None, accent=None, **kwargs):
+        """accent: a fixed accent theme; by default the screen follows the
+        saved colour theme (HomeAppearance.monochrome), like home does."""
         kwargs.setdefault("size_hint", (1, 1))
         super().__init__(**kwargs)
-        self._accent = accent or theme.VIOLET_ACCENT_THEME
+        self._fixed_accent = accent
         self._prefs = prefs
         self._settings_repository = settings_repository
         self._test_results = test_results
@@ -367,9 +376,11 @@ class SettingsScreen(FloatLayout):
             "phone": False, "camera": False, "contacts": False, "overlay": False})
         self._install_reporter_configured = install_reporter_configured or (lambda: False)
         self._on_open_install_count = on_open_install_count or (lambda: None)
+        self._on_open_diagnostics = on_open_diagnostics
         self.view_model = SettingsViewModel()
         self._sheet = None
         self._appearance = HomeAppearance.read(prefs)
+        self._accent = self._accent_for(self._appearance)
 
         with self.canvas.before:
             KvColor(0, 0, 0, 1)
@@ -386,9 +397,15 @@ class SettingsScreen(FloatLayout):
         self.add_widget(self._scroll)
         self._build()
 
+    def _accent_for(self, appearance):
+        if self._fixed_accent is not None:
+            return self._fixed_accent
+        return theme.accent_theme_for(appearance.monochrome)
+
     def refresh(self):
         """LaunchedEffect(repository) + onResume: re-read every source."""
         self._appearance = HomeAppearance.read(self._prefs)
+        self._accent = self._accent_for(self._appearance)
         self._close_sheet()
         self._column.clear_widgets()
         self._build()
@@ -420,15 +437,24 @@ class SettingsScreen(FloatLayout):
 
         self._column.add_widget(_SectionHeader(SECTION_PAYMENTS))
         payments_card = _GroupCard()
+        self._upi_row = _Row("at", ROW_UPI_ID,
+                             setup_logic.get_upi_id(self._prefs) or ROW_UPI_ID_EMPTY,
+                             on_click=lambda: self._open_sheet("upi"),
+                             accent=self._accent)
+        payments_card.add_row(self._upi_row, divider=False)
         self._bank_row = _Row("bank", ROW_BANK, state.selected_bank.name,
                               on_click=lambda: self._open_sheet("bank"),
                               accent=self._accent)
-        payments_card.add_row(self._bank_row, divider=False)
+        payments_card.add_row(self._bank_row)
         self._sim_row = _Row("sim", ROW_SIM,
                              sim_name(self._prefs.get("selected_primary_sim", "") or ""),
                              on_click=lambda: self._open_sheet("sim"),
                              accent=self._accent)
         payments_card.add_row(self._sim_row)
+        if self._on_open_diagnostics is not None:
+            payments_card.add_row(_Row(
+                "phone", ROW_PAYMENT_CHECK, ROW_PAYMENT_CHECK_SUMMARY,
+                on_click=self._on_open_diagnostics, accent=self._accent))
         self._column.add_widget(payments_card)
 
         self._column.add_widget(_SectionHeader(SECTION_PERMISSIONS))
@@ -490,6 +516,7 @@ class SettingsScreen(FloatLayout):
         self._design_row.set_value(
             HOME_CLASSIC if self._appearance.classic else HOME_MODERN)
         self._on_appearance_changed()
+        self._restyle()
 
     def _toggle_color(self):
         self._appearance = HomeAppearance(
@@ -499,6 +526,12 @@ class SettingsScreen(FloatLayout):
         self._color_row.set_value(
             HOME_MONOCHROME if self._appearance.monochrome else HOME_BLUE)
         self._on_appearance_changed()
+        self._restyle()
+
+    def _restyle(self):
+        """Rebuild in the new colour theme. Deferred one frame: the row
+        that was tapped is still dispatching its release event."""
+        Clock.schedule_once(lambda _dt: self.refresh(), 0)
 
     # -- sheets --------------------------------------------------------------------
 
@@ -530,6 +563,25 @@ class SettingsScreen(FloatLayout):
                                accent=self._accent),
                     divider=index > 0)
             sheet.add_content(group)
+        elif kind == "upi":
+            from paynet.ui.setup import UpiIdField
+            sheet = _Sheet(ROW_UPI_ID, self._close_sheet)
+            group = _ChoiceGroup()
+            self._upi_field = UpiIdField(setup_logic.get_upi_id(self._prefs),
+                                         accent=self._accent)
+            group.add_choice(self._upi_field, divider=False)
+            sheet.add_content(group)
+            self._upi_error = _left("", 14, theme.STATUS_ERROR)
+            self._upi_error.size_hint_y = None
+            self._upi_error.height = dp(32)
+            sheet.add_content(self._upi_error)
+            save = Button(text=SHEET_UPI_SAVE, font_size="15sp", bold=True,
+                          color=self._accent.on_primary_dark,
+                          background_normal="",
+                          background_color=self._accent.primary_dark,
+                          size_hint=(1, None), height=dp(48))
+            save.bind(on_release=lambda *_: self._save_upi_id())
+            sheet.add_content(save)
         elif kind == "sim":
             sheet = _Sheet(ROW_SIM, self._close_sheet)
             group = _ChoiceGroup()
@@ -593,6 +645,13 @@ class SettingsScreen(FloatLayout):
         self._settings_repository.save_settings(saved)
         self._prefs.put("selected_bank", bank.id)
         self._bank_row.set_value(bank.name)
+        self._close_sheet()
+
+    def _save_upi_id(self):
+        if not setup_logic.save_upi_id(self._prefs, self._upi_field.text):
+            self._upi_error.text = SHEET_UPI_INVALID
+            return
+        self._upi_row.set_value(setup_logic.get_upi_id(self._prefs))
         self._close_sheet()
 
     def _pick_sim(self, sim_id):

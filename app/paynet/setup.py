@@ -17,6 +17,8 @@ from typing import Callable, List, Optional, Tuple
 
 PREFS = "PayNetPrefs"
 KEY_USER_REPORTED_USSD_NOT_WORKING = "user_reported_ussd_not_working"
+KEY_SETUP_COMPLETED = "setup_completed"
+KEY_UPI_ID = "user_upi_id"
 
 SETUP_SETTLE_MS = 600
 
@@ -28,6 +30,55 @@ ERROR_ACCEPT_DISCLAIMER = "Please accept the disclaimer to proceed"
 ERROR_SELECT_BANK = "Please select your bank"
 ERROR_SELECT_PRIMARY_SIM = "Please select your primary SIM"
 ERROR_SELECT_SECONDARY_SIM = "Please select your secondary SIM"
+ERROR_ENTER_UPI_ID = "Please enter your UPI ID"
+ERROR_INVALID_UPI_ID = "Please enter a valid UPI ID, like name@okbank"
+
+
+# --- The user's own UPI ID ------------------------------------------------------
+
+def normalize_upi_id(text) -> str:
+    return (text or "").strip()
+
+
+def is_valid_upi_id(upi_id) -> bool:
+    """Same structural VPA check the QR parser applies to payees."""
+    from paynet.qr.parser import VPA_REGEX
+    return bool(VPA_REGEX.match(normalize_upi_id(upi_id)))
+
+
+def get_upi_id(prefs) -> str:
+    return normalize_upi_id(prefs.get(KEY_UPI_ID, "") or "")
+
+
+def save_upi_id(prefs, upi_id) -> bool:
+    """Stores a valid UPI ID; returns False (and stores nothing) otherwise."""
+    upi_id = normalize_upi_id(upi_id)
+    if not is_valid_upi_id(upi_id):
+        return False
+    prefs.put(KEY_UPI_ID, upi_id)
+    return True
+
+
+# --- One-time setup -------------------------------------------------------------
+
+def is_setup_completed(prefs) -> bool:
+    """Setup is done once the user has saved their UPI ID, bank and primary
+    SIM. After that the setup screen never shows again on its own; the
+    values are changed from Settings."""
+    return (bool(prefs.get(KEY_SETUP_COMPLETED, False))
+            and is_valid_upi_id(get_upi_id(prefs))
+            and bool(prefs.get("selected_bank", ""))
+            and bool(prefs.get("selected_primary_sim", "")))
+
+
+def is_scan_to_pay_ready(prefs) -> bool:
+    """Scan and pay opens straight to the camera once setup is done, unless
+    the calling SIM cannot do *99# (Jio) or the user switched it off."""
+    return is_setup_completed(prefs) and is_scan_to_pay_ussd_available(prefs)
+
+
+def is_pay_contact_ready(prefs) -> bool:
+    return is_setup_completed(prefs)
 
 
 # --- *99# availability gates (SetupHelper companion) -------------------------
@@ -88,6 +139,7 @@ class SetupData:
     is_dual_sim_enabled: bool
     selected_secondary_sim: str
     disclaimer_accepted: bool
+    upi_id: str = ""
 
 
 class SetupHelper:
@@ -139,6 +191,14 @@ class SetupHelper:
         return ValidationResult(True, "")
 
     @staticmethod
+    def validate_upi_id(upi_id: str) -> ValidationResult:
+        if not normalize_upi_id(upi_id):
+            return ValidationResult(False, ERROR_ENTER_UPI_ID)
+        if not is_valid_upi_id(upi_id):
+            return ValidationResult(False, ERROR_INVALID_UPI_ID)
+        return ValidationResult(True, "")
+
+    @staticmethod
     def validate_bank_selection(selected_bank: str) -> ValidationResult:
         if not selected_bank:
             return ValidationResult(False, ERROR_SELECT_BANK)
@@ -162,6 +222,9 @@ class SetupHelper:
         disclaimer = cls.validate_disclaimer(setup_data.disclaimer_accepted)
         if not disclaimer.is_valid:
             return disclaimer
+        upi_id = cls.validate_upi_id(setup_data.upi_id)
+        if not upi_id.is_valid:
+            return upi_id
         bank = cls.validate_bank_selection(setup_data.selected_bank)
         if not bank.is_valid:
             return bank
@@ -185,7 +248,8 @@ class SetupHelper:
             # Readiness belongs to the bank/SIM context in which it was
             # confirmed.
             invalidate_payment_configuration(prefs, self._test_results)
-        prefs.put("setup_completed", True)
+        prefs.put(KEY_SETUP_COMPLETED, True)
+        prefs.put(KEY_UPI_ID, normalize_upi_id(setup_data.upi_id))
         prefs.put("selected_bank", setup_data.selected_bank)
         prefs.put("selected_primary_sim", setup_data.selected_primary_sim)
         prefs.put("is_dual_sim_enabled", setup_data.is_dual_sim_enabled)
@@ -201,7 +265,7 @@ class SetupHelper:
             self._show_toast(validation.error_message)
 
     def is_setup_completed(self) -> bool:
-        return bool(self._prefs.get("setup_completed", False))
+        return is_setup_completed(self._prefs)
 
 
 # --- Auto-advance state (SetupAdvanceState.kt) --------------------------------
@@ -225,5 +289,6 @@ def setup_selection_complete(selection: SetupData, helper: SetupHelper) -> bool:
                      for bank, _ in helper.get_banks())
     valid_primary = any(sim == selection.selected_primary_sim
                         for sim, _ in helper.get_sim_carriers())
-    valid_accounts = valid_bank and valid_primary
+    valid_accounts = (valid_bank and valid_primary
+                      and is_valid_upi_id(selection.upi_id))
     return selection.disclaimer_accepted and valid_accounts

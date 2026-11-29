@@ -6,8 +6,9 @@ features/qr_scanner/presentation/QRScannerActivity.kt's view layer
 (res/layout/activity_qr_scanner.xml) and its UI hooks.
 
 The camera preview, torch, photo picker and USSD dial are device-only
-(feature 17 binds them via pyjnius); the preview area is the scanner scrim
-over black here. All payment-flow decisions live in
+(feature 17 binds them via pyjnius and injects them here); without a camera
+the preview area is the scanner scrim over black. Live frames are decoded
+by paynet.qr.live.LiveQrScanner. All payment-flow decisions live in
 paynet.qr.scanner.QRScannerController; this screen only renders the states
 the controller asks for.
 
@@ -18,18 +19,25 @@ scan-line view (already `gone` in the XML) is not drawn.
 """
 
 from kivy.clock import Clock
+import logging
+
 from kivy.graphics import Color, Line, RoundedRectangle
-from kivy.graphics import Ellipse
+from kivy.graphics import Ellipse, PopMatrix, PushMatrix, Rectangle, Rotate
 from kivy.metrics import dp
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import ButtonBehavior
 from kivy.uix.floatlayout import FloatLayout
 from kivy.uix.label import Label
 from kivy.uix.screenmanager import Screen
+from kivy.uix.widget import Widget
 
 from paynet.qr import scanner as qr
+from paynet.qr.live import LiveQrScanner
 from paynet.qr.scanner import QRScannerController
 from paynet.ui.home import Glyph
+from paynet.utils.currency import inr
+
+log = logging.getLogger("paynet.ui.qr_scanner")
 
 SCANNER_SCRIM = (0, 0, 0, 0.25)          # #40000000
 BUTTON_BG = (0x1C / 255, 0x1C / 255, 0x1C / 255, 0.8)   # #CC1C1C1C
@@ -52,6 +60,13 @@ STR_STEPS = [
     "4. Enter your pin",
     "5. Press cancel to end session",
 ]
+
+STR_CAMERA_OFF_TITLE = "Camera is off"
+STR_CAMERA_PERMISSION = "Allow camera access, or pick a QR image."
+STR_CAMERA_UNAVAILABLE = "Camera could not start. Try the gallery."
+STR_UPI_ID = "UPI ID"
+STR_AMOUNT = "Amount"
+STR_AMOUNT_OPEN = "Enter the amount in your bank's menu"
 
 FRAME_DP = 260
 CORNER_DP = 64
@@ -167,6 +182,97 @@ class _ScannerFrame(FloatLayout):
                 Line(points=flat, width=dp(4.67), cap="round", joint="round")
 
 
+class _CameraPreview(Widget):
+    """Full-screen live camera preview with the scanner scrim on top.
+
+    The camera texture arrives in sensor orientation (landscape on a
+    portrait phone); it is rotated by the camera's ``rotation`` and scaled
+    to cover the widget, cropping the overflow like PreviewView's
+    FILL_CENTER."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self._camera = None
+        with self.canvas:
+            PushMatrix()
+            self._rotate = Rotate(angle=0, origin=(0, 0))
+            Color(rgba=WHITE)
+            self._rect = Rectangle(pos=(0, 0), size=(0, 0))
+            PopMatrix()
+        with self.canvas.after:
+            Color(rgba=SCANNER_SCRIM)
+            self._scrim = Rectangle(pos=self.pos, size=self.size)
+        self.bind(pos=self._layout, size=self._layout)
+
+    @property
+    def has_frame(self):
+        return self._rect.texture is not None
+
+    def attach(self, camera):
+        self._camera = camera
+        self._layout()
+
+    def detach(self):
+        self._camera = None
+        self._rect.texture = None
+        self._rect.size = (0, 0)
+
+    def on_frame(self):
+        camera = self._camera
+        if camera is None:
+            return
+        texture = camera.texture
+        if texture is None:
+            return
+        if self._rect.texture is not texture:
+            self._rect.texture = texture
+            self._layout()
+        self.canvas.ask_update()
+
+    def _layout(self, *_):
+        self._scrim.pos = self.pos
+        self._scrim.size = self.size
+        camera = self._camera
+        if camera is None:
+            return
+        tex_w, tex_h = camera.resolution
+        if tex_w <= 0 or tex_h <= 0 or self.width <= 0 or self.height <= 0:
+            return
+        rotation = int(camera.rotation) % 360
+        # The on-screen footprint swaps width/height for quarter turns.
+        if rotation in (90, 270):
+            visual_w, visual_h = tex_h, tex_w
+        else:
+            visual_w, visual_h = tex_w, tex_h
+        scale = max(self.width / visual_w, self.height / visual_h)
+        rect_w, rect_h = tex_w * scale, tex_h * scale
+        cx, cy = self.center
+        self._rect.pos = (cx - rect_w / 2, cy - rect_h / 2)
+        self._rect.size = (rect_w, rect_h)
+        self._rotate.origin = (cx, cy)
+        # Sensor orientation is clockwise; Kivy rotates counter-clockwise.
+        self._rotate.angle = -rotation
+
+
+def _escape(text):
+    """Kivy markup escape for QR-supplied text."""
+    return (text.replace("&", "&amp;").replace("[", "&bl;")
+            .replace("]", "&br;"))
+
+
+def _run_guarded(fn, what):
+    """An exception escaping a Clock callback stops the whole Kivy app, so
+    the scanner's scheduled steps log failures instead of closing PayNet."""
+    try:
+        fn()
+    except Exception:
+        log.exception("QR scanner step failed: %s", what)
+
+
+def run_on_kivy_thread(fn):
+    Clock.schedule_once(lambda _dt: _run_guarded(fn, "ui"), 0)
+
+
 class KivyScheduler:
     """Handler(Looper.getMainLooper()) over Kivy's Clock: keyed postDelayed
     where a newer post replaces an older one."""
@@ -176,8 +282,8 @@ class KivyScheduler:
 
     def post_delayed(self, key, delay_ms, fn):
         self.cancel(key)
-        self._events[key] = Clock.schedule_once(lambda _dt: fn(),
-                                                delay_ms / 1000.0)
+        self._events[key] = Clock.schedule_once(
+            lambda _dt: _run_guarded(fn, key), delay_ms / 1000.0)
 
     def cancel(self, key):
         event = self._events.pop(key, None)
@@ -194,23 +300,42 @@ class QRScannerScreen(Screen):
     def __init__(self, session_manager, detector=None, show_toast=None,
                  on_close=None, dial=None, has_call_permission=lambda: False,
                  request_call_permission=None, blocked_message=lambda: None,
-                 clipboard=None, decode_gallery_image=None, **kwargs):
+                 clipboard=None, decode_gallery_image=None, camera=None,
+                 has_camera_permission=lambda: True,
+                 request_camera_permission=None, pick_gallery_image=None,
+                 **kwargs):
+        """camera: the device camera (paynet.platform.android.AndroidQrCamera
+        shape) or None off-device. pick_gallery_image(on_result) opens the
+        system picker and later calls on_result(uri_or_None)."""
         super().__init__(**kwargs)
         self._on_close = on_close or (lambda result: None)
         self.is_flash_on = False
+        self._camera = camera
+        self._has_camera_permission = has_camera_permission
+        self._request_camera_permission = request_camera_permission
+        self._camera_permission_requested = False
+        self._pick_gallery_image = pick_gallery_image
+        self._disposed = False
 
         self._root = FloatLayout()
         with self._root.canvas.before:
             Color(rgba=(0, 0, 0, 1))
             self._bg = RoundedRectangle(radius=[0], pos=self._root.pos,
                                         size=self._root.size)
-            Color(rgba=SCANNER_SCRIM)
-            self._scrim = RoundedRectangle(radius=[0], pos=self._root.pos,
-                                           size=self._root.size)
         self._root.bind(
             pos=lambda w, _: self._layout_bg(),
             size=lambda w, _: self._layout_bg())
         self.add_widget(self._root)
+
+        # Live camera preview (empty off-device) under the scanner scrim.
+        self._preview = _CameraPreview(size_hint=(1, 1),
+                                       pos_hint={"x": 0, "y": 0})
+        self._root.add_widget(self._preview)
+        self._live = None
+        if camera is not None:
+            self._live = LiveQrScanner(
+                camera, self._on_live_qr_detected,
+                schedule=run_on_kivy_thread)
 
         # Scanner frame, vertically biased 0.42 from the top.
         self._frame = _ScannerFrame()
@@ -302,6 +427,13 @@ class QRScannerScreen(Screen):
         self._progress.opacity = 0
         self._root.add_widget(self._progress)
 
+        # What the scanned QR said about the payee (waiting screen).
+        self._payee = Label(text="", font_size="16sp", color=WHITE,
+                            halign="center", valign="top", markup=True)
+        self._payee.bind(size=lambda w, s: setattr(w, "text_size", s))
+        self._payee.opacity = 0
+        self._root.add_widget(self._payee)
+
         # Terminate button.
         self._btn_terminate = _CircleButton(
             56, "close", TERMINATE_BG, None,
@@ -318,7 +450,8 @@ class QRScannerScreen(Screen):
             request_call_permission=request_call_permission,
             scheduler=self._scheduler, on_finish=self._on_close,
             blocked_message=blocked_message,
-            decode_gallery_image=decode_gallery_image)
+            decode_gallery_image=decode_gallery_image,
+            run_on_ui=run_on_kivy_thread)
         self.controller.on_created()
 
         self._root.bind(size=lambda *_: self._layout_chrome())
@@ -329,8 +462,6 @@ class QRScannerScreen(Screen):
     def _layout_bg(self):
         self._bg.pos = self._root.pos
         self._bg.size = self._root.size
-        self._scrim.pos = self._root.pos
-        self._scrim.size = self._root.size
 
     def _layout_frame(self):
         w, h = self._root.size
@@ -364,6 +495,8 @@ class QRScannerScreen(Screen):
         self._status.size = (w - dp(64), dp(60))
         self._status.pos = (x + dp(32),
                             self._instructions.y - dp(32) - dp(60))
+        self._payee.size = (w - dp(64), dp(130))
+        self._payee.pos = (x + dp(32), self._status.y - dp(16) - dp(130))
         self._progress.center = self._root.center
         self._btn_terminate.center_x = x + w / 2
         self._btn_terminate.y = self._root.y + dp(56)
@@ -377,18 +510,69 @@ class QRScannerScreen(Screen):
         self.controller.terminate()
 
     def _flash_pressed(self):
-        # The torch is device-only; the toggle and its visuals are ported,
-        # the cameraControl.enableTorch call is feature 17.
-        self.is_flash_on = not self.is_flash_on
-        if self.is_flash_on:
+        want = not self.is_flash_on
+        if self._camera is not None:
+            # A phone without a torch, or a closed camera, keeps it off.
+            if not self._camera.is_open or not self._camera.set_torch(want):
+                return
+        self._set_flash_visual(want)
+
+    def _set_flash_visual(self, on):
+        self.is_flash_on = on
+        if on:
             self._btn_flash.set_bg(FLASH_ACTIVE, FLASH_ACTIVE_STROKE)
         else:
             self._btn_flash.set_bg(BUTTON_BG, BUTTON_STROKE)
 
     def _gallery_pressed(self):
-        # The photo picker is device-only; on Android this opens the system
-        # picker and its result re-enters via on_gallery_picked.
-        self.controller.open_gallery_picker(lambda: None)
+        # On Android this opens the system picker; its result re-enters via
+        # on_gallery_picked. Off-device there is no picker.
+        picker = self._pick_gallery_image
+        if picker is None:
+            self.controller.open_gallery_picker(lambda: None)
+            return
+        self.controller.open_gallery_picker(
+            lambda: picker(self.controller.on_gallery_picked))
+
+    # ---- live camera ----------------------------------------------------------
+
+    def _on_live_qr_detected(self, text):
+        if self._disposed:
+            return
+        try:
+            self.controller.process_qr_code(text)
+        except Exception:
+            log.exception("Scanned QR could not be processed")
+            self.controller.show_error(qr.STR_QR_PROCESSING_ERROR)
+
+    def _show_camera_off(self, message):
+        self.show_invalid_banner("%s\n%s" % (STR_CAMERA_OFF_TITLE, message))
+
+    def _on_camera_permission_result(self, granted):
+        if self._disposed:
+            return
+        if granted:
+            self.resume_live_scanning()
+        else:
+            self._show_camera_off(STR_CAMERA_PERMISSION)
+
+    def _close_camera(self):
+        if self._live is not None:
+            self._live.pause()
+        if self._camera is not None and self._camera.is_open:
+            if self.is_flash_on:
+                self._camera.set_torch(False)
+            self._camera.close()
+        self._preview.detach()
+        self._set_flash_visual(False)
+
+    def dispose(self):
+        """The screen is going away: stop the scan thread and release the
+        camera so the dialer and other apps can use it."""
+        self._disposed = True
+        self._close_camera()
+        if self._live is not None:
+            self._live.shutdown()
 
     # ---- controller ui hooks ------------------------------------------------------
 
@@ -457,6 +641,7 @@ class QRScannerScreen(Screen):
         self.update_status(text, error=True)
 
     def reset_to_camera_view(self):
+        self._show_widget(self._payee, False)
         self._show_widget(self._instructions, False)
         self._steps_title.opacity = 1
         self._steps.opacity = 0
@@ -491,20 +676,73 @@ class QRScannerScreen(Screen):
             control.disabled = not enabled
             control.opacity = 1 if enabled else DISABLED_ALPHA
 
+    def show_payee(self, upi_data):
+        name = upi_data.payee_name.strip()
+        lines = []
+        if name:
+            lines.append("[b][size=20sp]%s[/size][/b]" % _escape(name))
+        lines.append("%s: %s" % (STR_UPI_ID, _escape(upi_data.vpa)))
+        if upi_data.amount:
+            lines.append("%s: ₹%s" % (STR_AMOUNT, inr(upi_data.amount)))
+        else:
+            lines.append(STR_AMOUNT_OPEN)
+        if upi_data.transaction_note:
+            lines.append(_escape(upi_data.transaction_note))
+        self._payee.text = "\n".join(lines)
+        self._show_widget(self._payee, True)
+
     def stop_live_analysis(self):
-        # Camera pipeline is device-only.
-        pass
+        # Release the camera outright: a payment hands the phone to the
+        # dialer, and the gallery picker or a paused app must not hold it.
+        self._close_camera()
 
     def resume_live_scanning(self):
-        # Camera pipeline is device-only.
-        pass
+        if self._camera is None or self._disposed:
+            return
+        if not self.controller.can_accept_live_qr():
+            return
+        if not self._has_camera_permission():
+            if (self._request_camera_permission is not None
+                    and not self._camera_permission_requested):
+                self._camera_permission_requested = True
+                self._request_camera_permission(
+                    self._on_camera_permission_result)
+            else:
+                self._show_camera_off(STR_CAMERA_PERMISSION)
+            return
+        if self._banner_visible and self._banner_title.text == \
+                STR_CAMERA_OFF_TITLE:
+            self.hide_invalid_banner()
+        if not self._camera.is_open:
+            try:
+                self._camera.open(self._preview.on_frame)
+            except Exception:
+                log.exception("Camera could not be opened")
+                self._show_camera_off(STR_CAMERA_UNAVAILABLE)
+                return
+            self._preview.attach(self._camera)
+        self._live.start()
 
     def rearm_scanning(self):
         # Invalid codes reuse the analyzer, preserving its duplicate
-        # cooldown; the analyzer lives in the device camera pipeline.
-        pass
+        # cooldown. After a gallery image the camera was released, so
+        # bring it back.
+        if (self._camera is not None and not self._camera.is_open
+                and self._has_camera_permission()):
+            self.resume_live_scanning()
+        elif self._live is not None:
+            self._live.rearm()
 
     # ---- helpers ------------------------------------------------------------------
+
+    def on_enter(self, *args):
+        # The camera starts once the screen is actually showing.
+        self.resume_live_scanning()
+
+    def on_leave(self, *args):
+        # Kivy screens can leave without the close flow (e.g. a screen
+        # manager reset); never keep the camera open behind another screen.
+        self._close_camera()
 
     def _show_widget(self, widget, show):
         widget.opacity = 1 if show else 0

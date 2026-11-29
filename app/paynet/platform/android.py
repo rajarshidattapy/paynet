@@ -131,6 +131,30 @@ class AndroidPermissionRequester:
         from paynet.permissions import PermissionConstants
         self.request(PermissionConstants.PHONE_PERMISSIONS, lambda _granted: None)
 
+    def request_phone_permissions_for_result(
+            self, on_result: Callable[[bool], None]) -> None:
+        """The phone group, with the all-granted result delivered on the
+        Kivy thread (the QR scanner dials again once granted)."""
+        from kivy.clock import Clock
+        from paynet.permissions import PermissionConstants
+
+        def _deliver(granted):
+            Clock.schedule_once(lambda _dt: on_result(bool(granted)), 0)
+
+        self.request(PermissionConstants.PHONE_PERMISSIONS, _deliver)
+
+    def request_camera_permission(self, on_result: Callable[[bool], None]) -> None:
+        """CAMERA for the live QR scanner. The grant result comes back on
+        the Android UI thread; it is handed to `on_result` on the Kivy
+        thread, which is where the camera must be opened."""
+        from kivy.clock import Clock
+        from paynet.permissions import CAMERA
+
+        def _deliver(granted):
+            Clock.schedule_once(lambda _dt: on_result(bool(granted)), 0)
+
+        self.request([CAMERA], _deliver)
+
 
 # ---------------------------------------------------------------------------
 # Telephony
@@ -138,9 +162,11 @@ class AndroidPermissionRequester:
 
 
 class _CallStateListener(PythonJavaClass):
-    """TelephonyCallback$CallStateListener implementation (API 31+)."""
+    """Python side of android-src/.../PayNetCallStateCallback (API 31+).
+    The Java class is the TelephonyCallback subclass Android requires; it
+    forwards each call state here."""
 
-    __javainterfaces__ = ["android/telephony/TelephonyCallback$CallStateListener"]
+    __javainterfaces__ = ["com/paynet/app/kivy/PayNetCallStateCallback$Listener"]
     __javacontext__ = "app"
 
     def __init__(self, on_state_change: Callable[[int], None]):
@@ -162,14 +188,23 @@ class AndroidTelephonyAdapter:
         self._manager = _context().getSystemService(
             autoclass("android.content.Context").TELEPHONY_SERVICE)
         self._listener = None
+        self._callback = None
         self._poll_thread = None
         self._polling = threading.Event()
+        # Resolved here, on the main thread: app classes are not visible to
+        # FindClass from other threads.
+        self._callback_class = (
+            autoclass("com.paynet.app.kivy.PayNetCallStateCallback")
+            if _version_sdk() >= 31 else None)
 
     def register(self, on_state_change: Callable[[int], None]) -> None:
-        if _version_sdk() >= 31:
+        if self._callback_class is not None:
+            # Keep both alive while registered: the Java callback holds the
+            # Python listener only through the JNI proxy.
             self._listener = _CallStateListener(on_state_change)
+            self._callback = self._callback_class(self._listener)
             executor = _context().getMainExecutor()
-            self._manager.registerTelephonyCallback(executor, self._listener)
+            self._manager.registerTelephonyCallback(executor, self._callback)
             return
         # API 29-30 fallback: poll while registered.
         self._polling.set()
@@ -191,9 +226,10 @@ class AndroidTelephonyAdapter:
         if self._poll_thread is not None:
             self._poll_thread.join(timeout=1.0)
             self._poll_thread = None
-        if self._listener is not None:
-            self._manager.unregisterTelephonyCallback(self._listener)
-            self._listener = None
+        if self._callback is not None:
+            self._manager.unregisterTelephonyCallback(self._callback)
+            self._callback = None
+        self._listener = None
 
     def current_state(self) -> int:
         try:
@@ -402,36 +438,246 @@ def register_sms_bridge(handle_sms: Callable[[Optional[str], str], bool]) -> Non
 
 
 def zxing_decode_gallery_image(uri_string: str) -> Optional[str]:
-    """Decode a picked image through BitmapFactory + ZXing, mirroring
-    QRCodeAnalyzer's BinaryBitmap/HybridBinarizer path. Returns the decoded
-    text or None. Requires com.google.zxing:core (buildozer
-    android.gradle_dependencies)."""
-    BitmapFactory = autoclass("android.graphics.BitmapFactory")
-    Uri = autoclass("android.net.Uri")
-    RGBLuminanceSource = autoclass("com.google.zxing.RGBLuminanceSource")
-    BinaryBitmap = autoclass("com.google.zxing.BinaryBitmap")
-    HybridBinarizer = autoclass("com.google.zxing.common.HybridBinarizer")
-    MultiFormatReader = autoclass("com.google.zxing.MultiFormatReader")
+    """Decode a picked image through the Java helper
+    (android-src/.../PayNetQrDecoder): BitmapFactory with downsampling to
+    2048 px, ARGB pixels into RGBLuminanceSource, ZXing with an inverted
+    retry. Returns the decoded text, None when the image holds no QR, and
+    raises when the image cannot be opened."""
+    decoder = autoclass("com.paynet.app.kivy.PayNetQrDecoder")
+    text = decoder.decodeImageUri(_context(), uri_string)
+    return None if text is None else str(text)
 
-    stream = _context().getContentResolver().openInputStream(
-        Uri.parse(uri_string))
-    try:
-        bitmap = BitmapFactory.decodeStream(stream)
-    finally:
-        stream.close()
-    if bitmap is None:
-        return None
-    width, height = bitmap.getWidth(), bitmap.getHeight()
-    buffer = autoclass("java.nio.IntBuffer").allocate(width * height)
-    bitmap.copyPixelsToBuffer(buffer)
-    pixels = buffer.array()
-    source = RGBLuminanceSource(width, height, pixels)
-    try:
-        result = MultiFormatReader().decode(
-            BinaryBitmap(HybridBinarizer(source)))
-        return str(result.getText())
-    except Exception:
-        return None
+
+REQUEST_CODE_PICK_QR_IMAGE = 0x5152
+
+
+class AndroidGalleryPicker:
+    """Opens the system image picker (ACTION_GET_CONTENT, image/*) and hands
+    the chosen content:// URI — or None when the user backs out — to the
+    callback on the Kivy thread. The picker grants a one-shot read on the
+    single chosen image, so no storage permission is needed."""
+
+    def __init__(self):
+        self._callback = None
+        self._bound = False
+
+    def pick(self, on_result: Callable[[Optional[str]], None]) -> None:
+        """Raises when no picker can be opened."""
+        if not self._bound:
+            from android import activity  # type: ignore  # p4a runtime
+            activity.bind(on_activity_result=self._on_activity_result)
+            self._bound = True
+        Intent = autoclass("android.content.Intent")
+        intent = Intent(Intent.ACTION_GET_CONTENT)
+        intent.setType("image/*")
+        intent.addCategory(Intent.CATEGORY_OPENABLE)
+        self._callback = on_result
+        try:
+            _activity().startActivityForResult(
+                intent, REQUEST_CODE_PICK_QR_IMAGE)
+        except Exception:
+            self._callback = None
+            raise
+
+    def _on_activity_result(self, request_code, result_code, data):
+        if request_code != REQUEST_CODE_PICK_QR_IMAGE:
+            return
+        callback, self._callback = self._callback, None
+        if callback is None:
+            return
+        uri = None
+        try:
+            RESULT_OK = autoclass("android.app.Activity").RESULT_OK
+            if result_code == RESULT_OK and data is not None:
+                picked = data.getData()
+                if picked is not None:
+                    uri = str(picked.toString())
+        except Exception:
+            log.exception("Could not read the picked image URI")
+        # Activity results arrive on the Android UI thread.
+        from kivy.clock import Clock
+        Clock.schedule_once(lambda _dt: callback(uri), 0)
+
+
+# ---------------------------------------------------------------------------
+# Live QR camera (QRScannerScreen's camera seam)
+# ---------------------------------------------------------------------------
+
+
+def _guard_preview_callback(camera) -> None:
+    """Kivy's onPreviewFrame runs on Android's main thread and touches the
+    camera object; a frame landing while the scanner releases the camera
+    raises there, and an exception escaping a Java callback aborts the
+    app. Swallow it: a dropped frame is harmless."""
+    preview_cb = getattr(camera, "_preview_cb", None)
+    original = getattr(preview_cb, "_callback", None)
+    if not callable(original):
+        return
+
+    def _safe(data, android_camera):
+        try:
+            original(data, android_camera)
+        except Exception:
+            pass
+
+    preview_cb._callback = _safe
+
+
+class AndroidQrCamera:
+    """The back camera for the live QR scanner, over Kivy's Android camera
+    provider (android.hardware.Camera rendered into a GL texture, NV21
+    preview frames kept in a double buffer).
+
+    The scanner screen draws ``texture`` rotated by ``rotation`` degrees
+    clockwise; a background loop pulls frames with ``grab_frame`` and
+    decodes them with ``decode_frame``. Must be opened only after the
+    CAMERA runtime permission is granted."""
+
+    _size_cache = {}
+
+    def __init__(self):
+        self._camera = None
+        self._lock = threading.Lock()
+        self.rotation = 90
+        self.resolution = (0, 0)
+        self._decoder = None
+
+    # -- lifecycle ------------------------------------------------------------
+
+    def open(self, on_frame: Callable[[], None]) -> None:
+        """Open and start the preview (Kivy thread). ``on_frame`` fires on
+        the Kivy thread each time the preview texture has a new frame."""
+        from kivy.core.camera import Camera as CoreCamera
+        from paynet.qr.live import pick_preview_size
+
+        if CoreCamera is None:
+            raise RuntimeError("Kivy has no Android camera provider")
+        if self._decoder is None:
+            # Resolve app classes here: FindClass from the scan worker thread
+            # would not see the APK's class loader.
+            self._decoder = autoclass("com.paynet.app.kivy.PayNetQrDecoder")
+        index, orientation = self._back_camera()
+        size = self._size_cache.get(index)
+        if size is None:
+            size = pick_preview_size(self._supported_sizes(index))
+            self._size_cache[index] = size
+        camera = CoreCamera(index=index, resolution=size, stopped=True)
+        _guard_preview_callback(camera)
+        camera.bind(on_texture=lambda *_: on_frame())
+        camera.start()
+        with self._lock:
+            self._camera = camera
+            self.rotation = orientation
+            self.resolution = size
+
+    def close(self) -> None:
+        with self._lock:
+            camera, self._camera = self._camera, None
+        if camera is None:
+            return
+        try:
+            camera.stop()
+        except Exception:
+            log.exception("Camera stop failed")
+        release = getattr(camera, "_release_camera", None)
+        if callable(release):
+            try:
+                release()
+            except Exception:
+                log.exception("Camera release failed")
+
+    @property
+    def is_open(self) -> bool:
+        return self._camera is not None
+
+    @property
+    def texture(self):
+        camera = self._camera
+        return None if camera is None else camera.texture
+
+    # -- frames (any thread) --------------------------------------------------
+
+    def grab_frame(self):
+        """The newest NV21 preview frame as (bytes, width, height), or None
+        before the first frame / after close."""
+        with self._lock:
+            camera = self._camera
+            if camera is None:
+                return None
+            data = camera.grab_frame()
+            width, height = self.resolution
+        if not data:
+            return None
+        return (data, width, height)
+
+    def decode_frame(self, frame) -> Optional[str]:
+        decoder = self._decoder
+        if decoder is None:
+            return None
+        data, width, height = frame
+        text = decoder.decodeNv21(data, width, height)
+        return None if text is None else str(text)
+
+    @staticmethod
+    def detach_thread() -> None:
+        """Detach a worker thread from the JVM before it exits."""
+        try:
+            from jnius import detach
+            detach()
+        except Exception:
+            pass
+
+    # -- torch ------------------------------------------------------------------
+
+    def set_torch(self, on: bool) -> bool:
+        """Returns whether the torch is now in the requested state."""
+        with self._lock:
+            camera = self._camera
+            android_camera = getattr(camera, "_android_camera", None)
+            if android_camera is None:
+                return False
+            try:
+                params = android_camera.getParameters()
+                modes = params.getSupportedFlashModes()
+                if modes is None or not modes.contains("torch"):
+                    return False
+                params.setFlashMode("torch" if on else "off")
+                android_camera.setParameters(params)
+                return True
+            except Exception:
+                log.exception("Torch toggle failed")
+                return False
+
+    # -- helpers ------------------------------------------------------------------
+
+    @staticmethod
+    def _back_camera():
+        """(index, sensor orientation) of the first back-facing camera,
+        falling back to camera 0."""
+        Camera = autoclass("android.hardware.Camera")
+        CameraInfo = autoclass("android.hardware.Camera$CameraInfo")
+        fallback = None
+        for index in range(Camera.getNumberOfCameras()):
+            info = CameraInfo()
+            Camera.getCameraInfo(index, info)
+            if info.facing == CameraInfo.CAMERA_FACING_BACK:
+                return index, int(info.orientation)
+            if fallback is None:
+                fallback = (index, int(info.orientation))
+        if fallback is None:
+            raise RuntimeError("This phone has no camera")
+        return fallback
+
+    @staticmethod
+    def _supported_sizes(index):
+        Camera = autoclass("android.hardware.Camera")
+        probe = Camera.open(index)
+        try:
+            sizes = probe.getParameters().getSupportedPreviewSizes()
+            return [(int(sizes.get(i).width), int(sizes.get(i).height))
+                    for i in range(sizes.size())]
+        finally:
+            probe.release()
 
 
 # ---------------------------------------------------------------------------
@@ -457,6 +703,8 @@ class Bindings:
         self.metrics_poster = urllib_poster
         self.register_sms_bridge = register_sms_bridge
         self.decode_gallery_image = zxing_decode_gallery_image
+        self.gallery_picker = AndroidGalleryPicker()
+        self.qr_camera_factory = AndroidQrCamera
         self.can_draw_overlays = self._can_draw_overlays
 
     @staticmethod

@@ -124,6 +124,22 @@ class RoundedBox(FloatLayout):
         self._shape.size = self.size
 
 
+def _gear_outline(cx, cy, outer, inner, teeth=8):
+    """Closed polyline around a gear: each tooth is a trapezoid from the
+    inner rim out to the tip and back."""
+    import math
+    step = 2 * math.pi / teeth
+    points = []
+    for i in range(teeth):
+        a = i * step + math.pi / 2
+        for radius, offset in ((inner, -.30), (outer, -.16),
+                               (outer, .16), (inner, .30)):
+            angle = a + offset * step
+            points += [cx + radius * math.cos(angle),
+                       cy + radius * math.sin(angle)]
+    return points
+
+
 class Glyph(Widget):
     """A simple canvas-drawn icon (arrow-outward / QR / gear / check /
     close / person) standing in for the Material vector assets."""
@@ -153,8 +169,13 @@ class Glyph(Widget):
                     Line(rectangle=(x + w * cx, y + h * cy, s, s), width=lw)
                 Rectangle(pos=(x + w * .68, y + h * .06), size=(s * .8, s * .8))
             elif self._kind == "gear":
-                Ellipse(pos=(x + w * .3, y + h * .3), size=(w * .4, h * .4))
-                Line(circle=(x + w * .5, y + h * .5, w * .42), width=lw)
+                # Settings cog: an outlined eight-tooth gear with a centre
+                # hole (Material "settings" outline), not a ring and dot.
+                cx, cy = x + w * .5, y + h * .5
+                size = min(w, h)
+                Line(points=_gear_outline(cx, cy, size * .46, size * .33),
+                     width=lw * .85, close=True, joint="round")
+                Line(circle=(cx, cy, size * .13), width=lw * .85)
             elif self._kind == "check":
                 Line(points=[x + w * .18, y + h * .5, x + w * .42, y + h * .26,
                              x + w * .82, y + h * .74], width=lw, cap="round")

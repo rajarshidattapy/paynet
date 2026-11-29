@@ -120,7 +120,11 @@ class QRScannerController:
                  request_call_permission=None,
                  scheduler=None, on_finish=None,
                  blocked_message=lambda: None, clock=None,
-                 decode_gallery_image=None):
+                 decode_gallery_image=None, run_on_ui=None):
+        """run_on_ui(fn): runs fn on the UI thread. Payment-state changes
+        arrive on whichever thread caused them (Android's main thread for
+        call state, a timer thread for deadlines, the SMS receiver thread),
+        and closing this screen must happen on the UI thread."""
         self._ui = ui
         self._session_manager = session_manager
         self._detector = detector
@@ -135,6 +139,7 @@ class QRScannerController:
         self._blocked_message = blocked_message
         self._clock = clock or (lambda: int(time.monotonic() * 1000))
         self._decode_gallery_image = decode_gallery_image
+        self._run_on_ui = run_on_ui or (lambda fn: fn())
         self._unsubscribe = None
 
         # State fields mirror the activity's.
@@ -249,7 +254,12 @@ class QRScannerController:
         # closing the SMS grace window.
         if should_close_qr_waiting_screen(self.qr_transaction_id, state):
             self.finished_by_waiting_screen_timeout = True
-            self._finish(RESULT_CANCELLED)
+            self._run_on_ui(self._finish_after_session_end)
+
+    def _finish_after_session_end(self):
+        if self._unsubscribe is None:
+            return  # the screen already went away
+        self._finish(RESULT_CANCELLED)
 
     # ---- gates --------------------------------------------------------------
 
@@ -302,6 +312,11 @@ class QRScannerController:
 
         self.qr_guide_visible = True
         self._ui.show_black_screen(STR_PROCESSING_PAYMENT)
+        # Everything the QR told us about the payee, kept on screen while
+        # the user works through the bank's USSD menu.
+        show_payee = getattr(self._ui, "show_payee", None)
+        if callable(show_payee):
+            show_payee(upi_data)
         self._copy_vpa_to_clipboard(upi_data.vpa)
 
         def dial_step():

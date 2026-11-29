@@ -11,6 +11,7 @@ feature by feature per MIGRATION.md; the shell (window, theme, navigation)
 is stable from phase 2 onward.
 """
 
+import logging
 import os
 
 os.environ.setdefault("KIVY_NO_ARGS", "1")
@@ -40,6 +41,8 @@ from paynet.ui.home_appearance import HomeAppearance
 from paynet.ui.home_legacy import LegacyHomeScreen
 from paynet.ui.pay_contact import PayContactDialog
 from paynet.viewmodels import MainViewModel, TransactionViewModel
+
+log = logging.getLogger("paynet.app")
 
 
 class AppContainer:
@@ -112,6 +115,14 @@ class PayNetApp(App):
     def build(self):
         self.title = "PayNet"
         self.container = AppContainer(self._data_dir or self.user_data_dir)
+        if self.container.bindings is not None:
+            # Keep a focused text field (UPI ID, phone, amount) above the
+            # soft keyboard instead of underneath it.
+            from kivy.core.window import Window
+            Window.softinput_mode = "below_target"
+            # Android's Back key arrives as Escape, which Kivy turns into
+            # "quit the app". Navigate back inside PayNet instead.
+            Window.bind(on_keyboard=self._on_keyboard)
 
         results = self.container.test_results.get_test_results()
         appearance = HomeAppearance.read(self.container.prefs)
@@ -132,10 +143,13 @@ class PayNetApp(App):
         # Feature 12: onboarding routing. AppearanceSetupActivity runs when
         # the one-time introduction is unfinished; SetupActivity runs until
         # setup_completed; otherwise MainActivity (home).
+        # Setup runs once: after Next the app moves on to the appearance
+        # introduction / home, never to the *99# test (that lives in
+        # Settings).
         self._setup_helper = setup_logic.SetupHelper(
             self.container.prefs, self.container.test_results,
             show_toast=self._show_toast,
-            navigate_to_test_configuration=self._open_setup_required)
+            navigate_to_test_configuration=self._after_setup)
         from paynet.ui.setup import SetupScreen
         self.setup_screen = Screen(name="setup")
         self.setup_screen.add_widget(SetupScreen(
@@ -157,7 +171,8 @@ class PayNetApp(App):
             self.container.test_results, self.container.repository,
             on_back=self._leave_settings,
             on_open_setup=self._reopen_setup,
-            on_appearance_changed=self._apply_appearance_to_home,
+            on_appearance_changed=self._apply_appearance,
+            on_open_diagnostics=self._open_diagnostics,
             install_reporter_configured=self.container.install_reporter.configured,
             on_open_install_count=lambda: self._open_install_count(from_settings=True),
             permission_provider=self._permission_provider)
@@ -206,10 +221,12 @@ class PayNetApp(App):
             from_settings=self._install_count_from_settings))
         sm.add_widget(self.install_count_screen)
 
-        if onboarding.needs_appearance(self.container.prefs):
-            sm.current = "appearance"
-        elif not self.container.prefs.get("setup_completed", False):
+        # First launch: setup (UPI ID, bank, primary SIM) once, then the
+        # one-time appearance introduction, then home.
+        if not setup_logic.is_setup_completed(self.container.prefs):
             sm.current = "setup"
+        elif onboarding.needs_appearance(self.container.prefs):
+            sm.current = "appearance"
         elif reporter.needs_choice():
             # MainActivity.onCreate: the consent screen runs before anything
             # else on the first consented open.
@@ -217,13 +234,10 @@ class PayNetApp(App):
 
         # Feature 9: TransactionHistoryActivity as the second screen.
         vm0 = self.container.transaction_view_model
-        self.history = HistoryScreen(
-            vm0,
-            on_back=lambda: setattr(sm, "current", "home"),
-            on_delete=lambda tx: vm0.delete_transaction(tx),
-        )
         history_screen = Screen(name="history")
-        history_screen.add_widget(self.history)
+        self._history_screen = history_screen
+        self.history = None
+        self._build_history(appearance)
         history_screen.bind(on_enter=lambda *_: vm0.load_history())
         sm.add_widget(history_screen)
 
@@ -261,11 +275,65 @@ class PayNetApp(App):
             self._register_sms_receiver()
         return self._root
 
+    def _on_keyboard(self, _window, key, *_args):
+        if key != 27:  # Escape / Android Back
+            return False
+        try:
+            self._handle_back()
+        except Exception:
+            log.exception("Back navigation failed")
+        return True  # never let Kivy's default close the app
+
+    def _handle_back(self):
+        if self._detail_overlay is not None:
+            self.container.transaction_view_model.clear_selected_transaction()
+            return
+        if getattr(self, "_pay_contact", None) is not None:
+            self._close_pay_contact()
+            return
+        current = self.sm.current
+        scanner = getattr(self, "_scanner", None)
+        if current == "qr_scanner" and scanner is not None:
+            controller = scanner.controller
+            if controller.qr_guide_visible:
+                controller.terminate()  # same as the red end button
+            else:
+                controller.back()
+            return
+        if current == "settings":
+            self._leave_settings()
+            return
+        if current in ("history", "diagnostics", "payment_result",
+                       "install_count"):
+            self.sm.current = "home"
+            return
+        # Home and the first-run screens: leave PayNet running in the
+        # background, like the system Back on any other app.
+        self._move_to_background()
+
+    def _move_to_background(self):
+        try:
+            from android import mActivity  # type: ignore  # p4a runtime
+            mActivity.moveTaskToBack(True)
+        except Exception:
+            log.exception("Could not move PayNet to the background")
+
+    def on_pause(self):
+        # The scanner releases the camera while the app is in the background
+        # (dialer, gallery picker, home button).
+        scanner = getattr(self, "_scanner", None)
+        if scanner is not None:
+            scanner.controller.on_pause()
+        return True
+
     def on_resume(self):
         """Complete the *99# test promptly after the system USSD UI closes."""
         helper = getattr(self, "_diagnostics_helper", None)
         if helper is not None:
             helper.on_app_resumed()
+        scanner = getattr(self, "_scanner", None)
+        if scanner is not None:
+            scanner.controller.on_resume()
 
     def _permission_provider(self):
         # Settings parity: live grants from the platform, never stored prefs.
@@ -329,8 +397,8 @@ class PayNetApp(App):
             return LegacyHomeScreen(
                 bank_name=home_bank_name(bank),
                 monochrome=False,
-                is_upi123_ready=bool(results and results.upi123Enabled),
-                is_ussd_ready=bool(results and results.ussdEnabled),
+                is_upi123_ready=setup_logic.is_pay_contact_ready(self.container.prefs),
+                is_ussd_ready=setup_logic.is_scan_to_pay_ready(self.container.prefs),
                 on_settings=self._open_settings,
                 on_history=self._open_history,
                 on_retry=self.container.transaction_view_model.refresh,
@@ -342,8 +410,8 @@ class PayNetApp(App):
             bank_id=bank,
             monochrome=appearance.monochrome,
             classic=appearance.classic,
-            is_upi123_ready=bool(results and results.upi123Enabled),
-            is_ussd_ready=bool(results and results.ussdEnabled),
+            is_upi123_ready=setup_logic.is_pay_contact_ready(self.container.prefs),
+            is_ussd_ready=setup_logic.is_scan_to_pay_ready(self.container.prefs),
             on_settings=self._open_settings,
             on_history=self._open_history,
             on_retry=self.container.transaction_view_model.refresh,
@@ -371,6 +439,36 @@ class PayNetApp(App):
         self._home_screen.add_widget(self.home)
         self._refresh_home()
 
+    def _apply_appearance(self):
+        """A Settings appearance change: home, history and the settings
+        screen itself all follow the colour theme."""
+        self._apply_appearance_to_home()
+        self._build_history(HomeAppearance.read(self.container.prefs))
+
+    def _build_history(self, appearance):
+        from paynet import theme
+        vm = self.container.transaction_view_model
+        if self.history is not None:
+            self.history.dispose()
+            self._history_screen.remove_widget(self.history)
+        self.history = HistoryScreen(
+            vm,
+            palette=theme.accent_theme_for(appearance.monochrome),
+            on_back=lambda: setattr(self.sm, "current", "home"),
+            on_delete=lambda tx: vm.delete_transaction(tx),
+        )
+        self._history_screen.add_widget(self.history)
+
+    def _after_setup(self):
+        """Setup was saved: continue the first-run flow, or go home."""
+        self._apply_appearance_to_home()
+        if onboarding.needs_appearance(self.container.prefs):
+            self.sm.current = "appearance"
+        elif self.container.install_reporter.needs_choice():
+            self.sm.current = "install_count"
+        else:
+            self.sm.current = "home"
+
     def _leave_settings(self):
         self._apply_appearance_to_home()
         self.sm.current = "home"
@@ -387,9 +485,9 @@ class PayNetApp(App):
     def _refresh_home(self):
         # Port of rememberMainScreenState's ON_RESUME block: re-read the
         # readiness/appearance prefs and refresh the recent-payments list.
-        results = self.container.test_results.get_test_results()
-        self.home.is_upi123_ready = bool(results and results.upi123Enabled)
-        self.home.is_ussd_ready = bool(results and results.ussdEnabled)
+        prefs = self.container.prefs
+        self.home.is_upi123_ready = setup_logic.is_pay_contact_ready(prefs)
+        self.home.is_ussd_ready = setup_logic.is_scan_to_pay_ready(prefs)
         self.home.is_scanning = False
         # The modern panel shows the scan state on the FAB; the legacy
         # variant rebuilds its action buttons.
@@ -434,14 +532,12 @@ class PayNetApp(App):
         if blocked is not None:
             self._show_toast(blocked)
             return
-        results = self.container.test_results.get_test_results()
-        if not (results and results.ussdEnabled):
+        if not setup_logic.is_setup_completed(self.container.prefs):
             self._open_setup_required()
             return
-        # Feature 11: QRScannerActivity as its own screen. The camera
-        # preview and torch stay device-only; feature 17 wires the dial,
-        # the call-permission gate and the gallery decode through the
-        # platform bindings.
+        # Feature 11: QRScannerActivity as its own screen. Feature 17 wires
+        # the live camera, torch, gallery picker/decode, the dial and the
+        # call-permission gate through the platform bindings.
         from paynet.ui.qr_scanner import QRScannerScreen
         scanner_kwargs = {}
         if self.container.bindings is not None:
@@ -450,11 +546,22 @@ class PayNetApp(App):
                 "dial": self.container.bindings.phone_platform.start_call,
                 "has_call_permission": (
                     self.container.permission_manager.has_phone_permissions),
+                # Takes the result callback: the scanner dials once the
+                # grant comes back (a no-argument request crashed here).
                 "request_call_permission": (
                     self.container.bindings.permission_requester
-                    .request_phone_permissions),
+                    .request_phone_permissions_for_result),
                 "decode_gallery_image": (
                     self.container.bindings.decode_gallery_image),
+                # Live camera: preview, frame decoding and torch.
+                "camera": self.container.bindings.qr_camera_factory(),
+                "has_camera_permission": (
+                    self.container.permission_manager.has_camera_permission),
+                "request_camera_permission": (
+                    self.container.bindings.permission_requester
+                    .request_camera_permission),
+                "pick_gallery_image": (
+                    self.container.bindings.gallery_picker.pick),
             }
         self._scanner = QRScannerScreen(
             self.container.payment_session_manager,
@@ -472,6 +579,7 @@ class PayNetApp(App):
         if scanner is None:
             return
         scanner.controller.on_destroy(is_finishing=True)
+        scanner.dispose()
         self.sm.remove_widget(scanner)
         self._scanner = None
         self.sm.current = "home"
@@ -529,6 +637,8 @@ class PayNetApp(App):
                 self.container.payment_session_manager,
                 show_toast=self._show_toast,
                 on_setup_required=self._open_setup_required,
+                is_ready=lambda: setup_logic.is_pay_contact_ready(
+                    self.container.prefs),
                 # Off-device there is no call manager: the desktop build
                 # never dials, but the SMS window still opens.
                 place_call=(self.container.call_manager.initiate_upi123_call
@@ -539,11 +649,11 @@ class PayNetApp(App):
         return self._transfer_initiator
 
     def _open_setup_required(self):
-        # Kotlin: navigateToTestConfiguration() (feature 16).
-        if not self.container.prefs.get("setup_completed", False):
-            self.sm.current = "setup"
-        else:
-            self.sm.current = "diagnostics"
+        """Only an unfinished setup sends the user back to setup. A finished
+        setup is never shown again unprompted; the *99# / UPI 123Pay checks
+        are optional and opened from Settings."""
+        if not setup_logic.is_setup_completed(self.container.prefs):
+            self._reopen_setup()
 
     def _open_diagnostics(self):
         self.sm.current = "diagnostics"

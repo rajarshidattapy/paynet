@@ -125,16 +125,32 @@ def test_adapter_polls_on_legacy_apis_and_reports_transitions(monkeypatch):
     assert adapter.current_state() in (0, 2)
 
 
+class _FakeTelephonyCallback:
+    """Stands in for com.paynet.app.kivy.PayNetCallStateCallback: the
+    TelephonyCallback subclass wrapping the Python listener."""
+
+    def __init__(self, listener):
+        self.listener = listener
+
+
 def test_adapter_uses_telephony_callback_on_api_31(monkeypatch):
     manager = _FakeManager()
     _patch_context(monkeypatch, manager)
     monkeypatch.setattr(android, "_version_sdk", lambda: 34)
-    monkeypatch.setattr(android, "autoclass",
-                        lambda name: FakeClass(TELEPHONY_SERVICE="phone"))
+    monkeypatch.setattr(android, "autoclass", lambda name: (
+        _FakeTelephonyCallback
+        if name == "com.paynet.app.kivy.PayNetCallStateCallback"
+        else FakeClass(TELEPHONY_SERVICE="phone")))
 
+    seen = []
     adapter = android.AndroidTelephonyAdapter()
-    adapter.register(lambda _state: None)
-    assert manager.registered is not None
+    adapter.register(seen.append)
+    # Regression: registering the bare listener interface made ART abort
+    # the app ("bad arguments passed to registerTelephonyCallback").
+    assert isinstance(manager.registered, _FakeTelephonyCallback)
+    assert isinstance(manager.registered.listener, android._CallStateListener)
+    manager.registered.listener.onCallStateChanged(2)
+    assert seen == [2]
     adapter.unregister()
     assert manager.unregistered is True
 
