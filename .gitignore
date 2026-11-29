@@ -14,6 +14,7 @@ dist/
 bin/
 *.apk
 *.aab
+/PayNet-latest.apk
 
 # Keystore files — never commit signing material or credentials
 *.jks

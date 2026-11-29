@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Build the PayNet debug APK in WSL and install it on a USB-connected phone.
+  Build PayNet's latest debug APK in WSL and install it on a USB-connected phone.
 
 .DESCRIPTION
   Buildozer cannot run natively on Windows, so the build runs inside WSL while
@@ -8,7 +8,7 @@
     1. one-time system setup in WSL (as root, no password needed)
     2. buildozer build inside WSL (first run downloads the Android SDK/NDK,
        several GB, 20-60 minutes; later runs are much faster)
-    3. adb install of the newest APK, then launch
+    3. publish PayNet-latest.apk at the repository root, then install and launch it with adb
 
   Needs: WSL with a distro, and adb on PATH for the install step.
 
@@ -50,10 +50,12 @@ Write-Host '== 2/3 Build (buildozer, inside WSL) ==' -ForegroundColor Cyan
 Write-Host 'First run: accept the Android SDK licenses when asked.'
 Invoke-Native 'Build' { wsl -d $Distro -- bash "$wslRepo/scripts/android/build.sh" $wslRepo }
 
-$apk = Get-ChildItem (Join-Path $repo 'app\bin\*.apk') |
-    Sort-Object LastWriteTime -Descending | Select-Object -First 1
-if (-not $apk) { throw 'Build reported success but no APK was found in app\bin' }
-Write-Host "APK: $($apk.FullName)" -ForegroundColor Green
+$apkPath = Join-Path $repo 'PayNet-latest.apk'
+if (-not (Test-Path -LiteralPath $apkPath -PathType Leaf)) {
+    throw 'Build reported success but PayNet-latest.apk was not found at the repository root'
+}
+$apk = Get-Item -LiteralPath $apkPath
+Write-Host "Latest APK: $($apk.FullName)" -ForegroundColor Green
 
 if ($NoInstall) { return }
 

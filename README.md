@@ -77,14 +77,15 @@ unlocked, and run this from PowerShell at the repo root:
 ```
 
 It sets up WSL (apt packages, JDK), builds with buildozer inside WSL, and
-installs and launches the APK with `adb`. The first run downloads the Android
+installs and launches the APK with `adb`. Every successful run publishes the
+newest build as `PayNet-latest.apk` at the repository root, ready to copy or
+send to the phone. The first run downloads the Android
 SDK and NDK (several GB, 20-60 minutes) and asks you to accept the SDK
 licenses; add `-SkipSetup` on later runs, or `-NoInstall` to build only. The
 build runs from a copy in the Linux filesystem (`~/paynet-build`), because
 builds on mounted Windows drives are slow and trip over file permissions, and
 it pins Python 3.11 with `uv` (buildozer's toolchain does not work with the
-Python 3.14 that recent Ubuntu releases ship). The APK is copied back to
-`app/bin/`.
+Python 3.14 that recent Ubuntu releases ship).
 
 To install an APK without a cable, send it to the phone and open it, allowing
 installs from that source when asked.
