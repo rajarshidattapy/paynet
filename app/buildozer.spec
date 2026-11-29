@@ -44,6 +44,15 @@ source.exclude_patterns = render_*.py
 # Android's package version must be numeric; Buildozer derives versionCode from
 # these components, so a suffix such as "-sms" makes APK packaging fail.
 version = 1.0.0
+# Release builds (scripts/release, .github/workflows/release.yml) replace this
+# with the release version, e.g. 1.0.4.
+
+# (bool) Accept the Android SDK licence automatically: CI builds have no
+# terminal to answer the prompt.
+android.accept_sdk_license = True
+
+# (str) Release builds produce an installable APK, not a Play Store bundle.
+android.release_artifact = apk
 
 # (list) Application requirements
 # Pin both the target interpreter and python-for-android's host interpreter.

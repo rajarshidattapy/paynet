@@ -110,7 +110,12 @@ On desktop, everything that needs a phone (USSD dialling, the IVR call, SMS rece
 
 ## Running it on an Android phone
 
-The packaging exists (`app/buildozer.spec`, a manifest hook, a Java SMS
+The easiest way: download the newest `PayNet-vX.Y.Z.apk` from this
+repository's **Releases** page and open it on the phone. A new release is
+built automatically after every 5 commits to `master`; see
+[RELEASING.md](RELEASING.md).
+
+To build it yourself: the packaging exists (`app/buildozer.spec`, a manifest hook, a Java SMS
 receiver and pyjnius bindings) but **has never been built or run on a
 device**, so expect to debug the first build. Buildozer only runs on Linux or
 macOS; on Windows use WSL2 with Ubuntu.

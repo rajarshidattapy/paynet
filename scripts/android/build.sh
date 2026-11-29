@@ -1,7 +1,15 @@
 #!/usr/bin/env bash
-# Build the PayNet debug APK inside WSL. Run as your normal user (not root).
+# Build the PayNet APK inside WSL (or on a Linux CI runner). Run as a normal
+# user, not root.
 #
-#   build.sh <wsl path to the repo>     e.g. build.sh /mnt/r/Paynet
+#   build.sh <path to the repo>     e.g. build.sh /mnt/r/Paynet
+#
+# Environment:
+#   PAYNET_BUILD_MODE  debug (default) or release. A release build is signed
+#                      with the keystore named by P4A_RELEASE_KEYSTORE,
+#                      P4A_RELEASE_KEYSTORE_PASSWD, P4A_RELEASE_KEYALIAS and
+#                      P4A_RELEASE_KEYALIAS_PASSWD (buildozer's variables).
+#   PAYNET_APK_OUT     where to write the APK (default <repo>/PayNet-latest.apk)
 #
 # The project is copied into the Linux filesystem first: builds on /mnt/<drive>
 # are very slow and trip over file permissions. The APK is copied back to
@@ -14,6 +22,20 @@ WORK="$HOME/paynet-build"
 
 [ -f "$SRC/app/buildozer.spec" ] || { echo "no app/buildozer.spec under $SRC" >&2; exit 1; }
 [ "$(id -u)" -ne 0 ] || { echo "run as a normal user, not root" >&2; exit 1; }
+
+MODE="${PAYNET_BUILD_MODE:-debug}"
+case "$MODE" in
+  debug) ;;
+  release)
+    # Never publish an unsigned or debug-signed release: an update signed
+    # with a different key cannot be installed over the previous release.
+    for var in P4A_RELEASE_KEYSTORE P4A_RELEASE_KEYSTORE_PASSWD                P4A_RELEASE_KEYALIAS P4A_RELEASE_KEYALIAS_PASSWD; do
+      [ -n "${!var:-}" ] || { echo "release build needs $var" >&2; exit 1; }
+    done
+    [ -f "$P4A_RELEASE_KEYSTORE" ] || { echo "keystore not found: $P4A_RELEASE_KEYSTORE" >&2; exit 1; }
+    ;;
+  *) echo "PAYNET_BUILD_MODE must be debug or release, not $MODE" >&2; exit 1 ;;
+esac
 
 # --- Python 3.11 toolchain (the distro Python may be too new for buildozer) --
 export PATH="$HOME/.local/bin:$PATH"
@@ -90,7 +112,9 @@ export ANDROIDAPI ANDROIDMINAPI
 # constrained too and cannot create a mixed/broken pip installation.
 export PIP_CONSTRAINT="$WORK/app/p4a/pip-constraint.txt"
 cd "$WORK/app"
-buildozer -v android debug
+# buildozer.spec sets android.accept_sdk_license, so no prompt can block a
+# CI build.
+buildozer -v android "$MODE"
 
 # --- publish the newest APK back to the repository root --------------------
 # Buildozer's output name contains implementation details and may change. Keep
@@ -99,7 +123,14 @@ buildozer -v android debug
 apk="$(find bin -maxdepth 1 -type f -name '*.apk' -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2-)"
 [ -n "$apk" ] && [ -f "$apk" ] || { echo "build succeeded but no APK was produced" >&2; exit 1; }
 
-output="$SRC/PayNet-latest.apk"
+if [ "$MODE" = release ]; then
+  # Fail rather than publish an APK that is not signed with the release key.
+  apksigner="$(find "${BUILDOZER_HOME:-$HOME/.buildozer}/android/platform/android-sdk/build-tools"                -name apksigner -type f | sort -V | tail -n 1)"
+  [ -n "$apksigner" ] || { echo "apksigner not found in the Android SDK" >&2; exit 1; }
+  "$apksigner" verify --print-certs "$apk"
+fi
+
+output="${PAYNET_APK_OUT:-$SRC/PayNet-latest.apk}"
 temporary_output="$output.tmp"
 cp -v "$apk" "$temporary_output"
 mv -f "$temporary_output" "$output"
