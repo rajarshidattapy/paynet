@@ -32,7 +32,9 @@ source.exclude_dirs = tests, snapshot_failures, p4a, android-src, bin, .buildoze
 source.exclude_patterns = render_*.py
 
 # (str) Application versioning (method 1)
-version = 1.0.0-sms
+# Android's package version must be numeric; Buildozer derives versionCode from
+# these components, so a suffix such as "-sms" makes APK packaging fail.
+version = 1.0.0
 
 # (list) Application requirements
 # Pin both the target interpreter and python-for-android's host interpreter.
@@ -48,8 +50,10 @@ requirements = python3==3.11.11,hostpython3==3.11.11,kivy,pyjnius,pillow
 # Parity: the Kotlin QR/history/settings screens lock portrait.
 orientation = portrait
 
-# (bool) Indicate if the application should be fullscreen
-fullscreen = 0
+# (bool) Indicate if the application should be fullscreen. SDL's Android
+# windowed mode renders a black surface on the tested ColorOS device; use the
+# normal fullscreen activity mode so Kivy owns a valid drawing surface.
+fullscreen = 1
 
 #
 # Android specific
@@ -66,8 +70,11 @@ android.permissions = INTERNET,ACCESS_NETWORK_STATE,CALL_PHONE,READ_PHONE_STATE,
 # (int) Minimum API required — parity with minSdk 29.
 android.minapi = 29
 
-# (int) Android API to use — parity with targetSdk 36.
-android.api = 36
+# (int) Android API to use. Target API 36 triggers Android's newer window/inset
+# lifecycle on this ColorOS device, which crashes the SDL2 bootstrap after
+# launch. API 34 retains the supported Android 10 minimum while avoiding that
+# broken lifecycle path.
+android.api = 34
 
 # (bool) Android logcat only print for your application (remove to see all)
 #logcat_filters = *:S python:D
@@ -79,9 +86,11 @@ android.archs = arm64-v8a, armeabi-v7a
 # (bool) AndroidX — ContextCompat/ActivityCompat permission APIs.
 android.enable_androidx = True
 
-# (list) Gradle dependencies — ZXing core for QR decode, parity with the
-# Kotlin app's com.google.zxing:core:3.5.3 (gradle/libs.versions.toml).
-android.gradle_dependencies = com.google.zxing:core:3.5.3
+# (list) Gradle dependencies. AndroidX Core provides ContextCompat and
+# ActivityCompat, used by paynet.platform.android for runtime permissions;
+# without it the app starts, then exits with ClassNotFoundException before its
+# first screen is shown. ZXing core handles QR decoding.
+android.gradle_dependencies = androidx.core:core:1.13.1,com.google.zxing:core:3.5.3
 
 # (list) Java sources added to the build: the SMS_RECEIVED manifest receiver
 # and its Python bridge (pyjnius cannot subclass BroadcastReceiver).

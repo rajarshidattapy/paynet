@@ -42,15 +42,16 @@ def test_spec_identity_and_sdk_parity():
     # buildozer joins domain + name: this is the Kotlin applicationId.
     assert (_spec_value(spec, "package.domain") + "."
             + _spec_value(spec, "package.name")) == "com.paynet.app.sms"
-    assert _spec_value(spec, "version") == "1.0.0-sms"
+    assert _spec_value(spec, "version") == "1.0.0"
     assert _spec_value(spec, "android.minapi") == "29"
-    assert _spec_value(spec, "android.api") == "36"
+    assert _spec_value(spec, "android.api") == "34"
     assert _spec_value(spec, "orientation") == "portrait"
     assert "arm64-v8a" in _spec_value(spec, "android.archs")
     assert "armeabi-v7a" in _spec_value(spec, "android.archs")
     assert "pyjnius" in _spec_value(spec, "requirements")
-    assert "com.google.zxing:core:3.5.3" in _spec_value(
-        spec, "android.gradle_dependencies")
+    dependencies = _spec_value(spec, "android.gradle_dependencies")
+    assert "androidx.core:core:1.13.1" in dependencies
+    assert "com.google.zxing:core:3.5.3" in dependencies
 
 
 def test_spec_wires_java_sources_and_the_manifest_hook():

@@ -52,7 +52,43 @@ rsync -a --delete \
   --exclude '.pytest_cache/' --exclude '.venv/' --exclude 'snapshot_failures/' \
   "$SRC/app/" "$WORK/app/"
 
+# python-for-android reuses a generated distribution even when Android build
+# settings change. That leaves old values (notably targetSdkVersion) in a new
+# APK. Keep a fingerprint of the distribution-defining settings and recreate
+# only that generated distribution when they change; compiled recipe caches
+# remain intact for fast rebuilds.
+P4A_STORAGE="$WORK/app/.buildozer/android/platform/build-arm64-v8a_armeabi-v7a"
+P4A_DIST="$P4A_STORAGE/dists/sms"
+P4A_CONFIG_STAMP="$WORK/.paynet-p4a-config.sha256"
+P4A_CONFIG="$(awk -F= '/^(requirements|android\.minapi|android\.api|android\.archs|android\.enable_androidx|android\.gradle_dependencies|p4a\.hook)[[:space:]]*=/{gsub(/[[:space:]]/, "", $1); print $1 "=" $2}' "$WORK/app/buildozer.spec" | sha256sum | awk '{print $1}')"
+if [ ! -f "$P4A_CONFIG_STAMP" ] || [ "$(cat "$P4A_CONFIG_STAMP")" != "$P4A_CONFIG" ]; then
+  echo "Android build settings changed; removing generated distribution cache"
+  rm -rf -- "$P4A_DIST"
+  printf '%s\n' "$P4A_CONFIG" > "$P4A_CONFIG_STAMP"
+fi
+
+# python-for-android upgrades pip in this throwaway virtual environment during
+# its pure-Python dependency stage. If a build is interrupted while pip is
+# upgrading, it leaves mixed pip files behind and every retry fails before it
+# can package the APK. Recreate only this disposable venv; all SDK, NDK,
+# downloaded recipe, and compiled-native caches remain available for reuse.
+P4A_VENV="$P4A_STORAGE/build/venv"
+if [ -d "$P4A_VENV" ]; then
+  echo "Removing stale python-for-android dependency venv"
+  rm -rf -- "$P4A_VENV"
+fi
+
 # --- build -------------------------------------------------------------------
+# Buildozer writes these values into its own environment after a build. Export
+# the current spec values explicitly so a stale setting cannot override a
+# later build during either p4a's create or packaging stage.
+ANDROIDAPI="$(awk -F= '/^android\.api[[:space:]]*=/{gsub(/[[:space:]]/, "", $2); print $2; exit}' "$WORK/app/buildozer.spec")"
+ANDROIDMINAPI="$(awk -F= '/^android\.minapi[[:space:]]*=/{gsub(/[[:space:]]/, "", $2); print $2; exit}' "$WORK/app/buildozer.spec")"
+export ANDROIDAPI ANDROIDMINAPI
+# The p4a hook is loaded only at APK packaging time, after distribution
+# creation. Export this here so p4a's earlier temporary-venv pip upgrade is
+# constrained too and cannot create a mixed/broken pip installation.
+export PIP_CONSTRAINT="$WORK/app/p4a/pip-constraint.txt"
 cd "$WORK/app"
 buildozer -v android debug
 

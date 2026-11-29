@@ -9,7 +9,15 @@
 #     SYSTEM_ALERT_WINDOW permission; a system window over the dialer is the
 #     documented feature-17 gap in MIGRATION.md.
 
+import os
 from pathlib import Path
+
+# python-for-android upgrades pip inside a temporary build venv before
+# installing pure-Python dependencies. Its latest pip upgrade can leave mixed
+# internal module versions, so constrain only that temporary environment to
+# the Python 3.11-bundled pip version. This hook executes inside p4a, after
+# Buildozer has prepared its process environment.
+os.environ["PIP_CONSTRAINT"] = str(Path(__file__).with_name("pip-constraint.txt"))
 
 RECEIVER_XML = """
     <receiver
