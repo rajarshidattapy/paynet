@@ -27,6 +27,7 @@ from paynet.setup import SetupData, SetupHelper, get_upi_id
 from paynet.ui.home import Glyph
 from paynet.ui.onboarding import (OnboardingDialogAction, OnboardingPage,
                                   _left_label, _spacer)
+from paynet.ui import motion
 
 SETUP_TITLE = "Set up"
 SETUP_SUBTITLE = "Enter your UPI ID and choose the bank and SIM you use for UPI."
@@ -64,6 +65,7 @@ class _CheckBox(ButtonBehavior, FloatLayout):
         kwargs.setdefault("size_hint", (None, None))
         kwargs.setdefault("size", (dp(24), dp(24)))
         super().__init__(**kwargs)
+        motion.press_feedback(self)  # dim while held
         self.checked = checked
         self._accent = accent or theme.VIOLET_ACCENT_THEME
         self._on_change = on_change
@@ -177,6 +179,7 @@ class _SelectionRow(ButtonBehavior, BoxLayout):
         kwargs.setdefault("spacing", dp(12))
         kwargs.setdefault("padding", (dp(18), dp(14), dp(18), dp(14)))
         super().__init__(**kwargs)
+        motion.press_feedback(self)  # dim while held
         self._accent = accent or theme.VIOLET_ACCENT_THEME
         self._placeholder = placeholder
         self._options = options

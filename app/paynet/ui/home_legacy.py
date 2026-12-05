@@ -11,6 +11,7 @@ classic and not monochrome)."""
 import os
 
 from kivy.core.text import Label as CoreLabel
+from kivy.clock import Clock
 from kivy.graphics import Color, Ellipse, Rectangle, RoundedRectangle
 from kivy.metrics import dp
 from kivy.uix.anchorlayout import AnchorLayout
@@ -26,6 +27,7 @@ from paynet.db.models import PaymentDetails, PaymentStatus
 from paynet.utils.currency import inr
 from paynet.utils.dates import format_date
 from paynet.ui.home import Glyph, _crop_region, _gradient_texture
+from paynet.ui import motion
 
 STR_TAGLINE = "UPI payments, even offline"
 STR_CONNECTED_BANK = "Connected Bank"
@@ -89,11 +91,15 @@ class LegacyWordmark(Widget):
 
 
 class _IconButton(ButtonBehavior, FloatLayout):
+    # _draw clears canvas.before: opacity-only motion for this widget.
+    _paynet_no_transform = True
+
     """A filled circle or rounded square with a centered Glyph."""
 
     def __init__(self, bg, glyph_kind, ink, glyph_scale=0.6, radius=None,
                  gradient=None, on_press=None, **kwargs):
         super().__init__(**kwargs)
+        motion.press_feedback(self)  # dim while held
         self._bg = bg
         self._gradient = gradient
         self._radius = radius  # None -> circle
@@ -129,6 +135,7 @@ class _TextLink(ButtonBehavior, Label):
         kwargs.setdefault("halign", "right")
         kwargs.setdefault("valign", "middle")
         super().__init__(text=text, **kwargs)
+        motion.press_feedback(self)  # dim while held
         self._on_press = on_press
         self.bind(width=lambda w, _: setattr(w, "text_size", (w.width, None)))
 
@@ -319,16 +326,20 @@ class LegacyActionButtons(BoxLayout):
         self.add_widget(self.pay)
 
     def _divider_line(self):
-        line = Widget(size_hint_x=None, width=dp(50))
+        # Flexible: both lines share the leftover width, so "OR" sits on the
+        # centre line under the buttons (fixed 50dp lines left the whole
+        # divider bunched against the left edge).
+        line = Widget(size_hint_x=1)
         with line.canvas:
-            Color(rgba=_white(0.3))
-            line._rect = Rectangle(size=(dp(50), dp(1)))
-        line.bind(pos=self._line_pos)
+            Color(rgba=_white(0.22))
+            line._rect = Rectangle(size=(0, dp(1)))
+        line.bind(pos=self._line_pos, size=self._line_pos)
         return line
 
     @staticmethod
     def _line_pos(w, *_):
         w._rect.pos = (w.x, w.center_y)
+        w._rect.size = (w.width, dp(1))
 
 
 class LegacyTransactionItem(ButtonBehavior, FloatLayout):
@@ -338,6 +349,7 @@ class LegacyTransactionItem(ButtonBehavior, FloatLayout):
 
     def __init__(self, payment: PaymentDetails, palette, on_press=None, **kwargs):
         super().__init__(**kwargs)
+        motion.press_feedback(self)  # dim while held
         self._on_press = on_press
         self._payment = payment
         with self.canvas.before:
@@ -518,6 +530,7 @@ class LegacyHistoryCard(FloatLayout):
                 size_hint=(None, None), height=dp(LegacyTransactionItem.HEIGHT))
             self._body.add_widget(item)
         self._reposition()
+        motion.stagger(list(reversed(self._body.children)), start=0.05)
 
 
 class LegacyHomeScreen(FloatLayout):
@@ -607,6 +620,12 @@ class LegacyHomeScreen(FloatLayout):
         # Top-align: bottom-anchored overflow would clip the header card.
         self._column.y = self.top - self._column.height
 
+    def animate_in(self):
+        """Launch cascade: header card, the action buttons, then the
+        recent-payments card."""
+        motion.stagger([self.header, self.actions, self.history], rise=20,
+                       step=0.07, duration=motion.SLOW)
+
     def update_readiness(self, is_upi123_ready, is_ussd_ready, is_scanning):
         """ON_RESUME re-read: Kotlin recomposes the action buttons; we
         rebuild the actions block in place."""
@@ -622,14 +641,35 @@ class LegacyHomeScreen(FloatLayout):
             size_hint_y=None, height=dp(LegacyActionButtons.HEIGHT))
         self._column.add_widget(self.actions,
                                 index=len(self._column.children) - idx)
+        self._settle()
+
+    def _settle(self):
+        """Re-run the manual geometry once Kivy's deferred layouts have
+        applied. The column, the history card and its rows are positioned
+        by hand; after content changes (rows arriving, the action block
+        being rebuilt) the rows otherwise keep stale draw positions and the
+        Recent Payments list renders empty until something else moves."""
+        def _run(*_):
+            self._column.do_layout()
+            self._relayout()
+            self.history._layout()
+            # Kivy can skip repainting after these hand-placed moves; ask
+            # for a frame explicitly or the rows stay invisible until the
+            # next touch.
+            from kivy.core.window import Window
+            Window.canvas.ask_update()
+        Clock.schedule_once(_run, 0)
 
     # -- data surface --------------------------------------------------------
 
     def show_loading(self):
         self.history.show_loading()
+        self._settle()
 
     def show_error(self, error=None):
         self.history.show_error(error)
+        self._settle()
 
     def show_payments(self, payments):
         self.history.show_payments(payments)
+        self._settle()

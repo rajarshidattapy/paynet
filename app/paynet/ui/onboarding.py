@@ -26,6 +26,7 @@ from kivy.uix.scrollview import ScrollView
 
 from paynet import theme
 from paynet.ui.home import Glyph
+from paynet.ui import motion
 
 
 @dataclass(frozen=True)
@@ -78,6 +79,11 @@ class OnboardingPage(FloatLayout):
 
     def add_content(self, widget):
         self._stack.add_widget(widget)
+
+    def animate_in(self):
+        """The page's blocks cascade in top to bottom."""
+        motion.stagger(list(reversed(self._stack.children)), rise=18,
+                       step=0.05, duration=motion.SLOW)
 
     def clear_content(self):
         self._stack.clear_widgets()
@@ -186,6 +192,7 @@ class OnboardingDialogAction(Button):
         super().__init__(text=text, font_size="16sp",
                          background_normal="",
                          disabled=not enabled, **kwargs)
+        motion.press_feedback(self)  # dim while held
         self._on_release_cb = on_release
         if secondary:
             self.background_color = (0, 0, 0, 0)

@@ -139,6 +139,9 @@ class PayNetApp(App):
         sm.add_widget(home_screen)
         self.sm = sm
         self._detail_overlay = None
+        # Every screen change animates its content in (opacity + a short
+        # rise, as canvas transforms: no FBO transitions).
+        sm.bind(current=lambda _sm, name: self._animate_screen_in(name))
 
         # Feature 12: onboarding routing. AppearanceSetupActivity runs when
         # the one-time introduction is unfinished; SetupActivity runs until
@@ -262,6 +265,7 @@ class PayNetApp(App):
         # PayNetApplication: report on foreground events when configured.
         home_screen.bind(on_enter=lambda *_: self.container.install_reporter.report())
         Clock.schedule_once(lambda *_: self._refresh_home(), 0)
+        self._schedule_launch_cascade()
         # ScreenManager accepts only Screen children, so dialogs, toasts and
         # receipt overlays layer onto a plain root above it.
         self._root = FloatLayout()
@@ -506,9 +510,62 @@ class PayNetApp(App):
     def _open_history(self):
         self.sm.current = "history"
 
+    def _schedule_launch_cascade(self):
+        """The first screen cascades in once the app has drawn its first
+        frame. Starting earlier plays most of the animation while the
+        loading screen is still up (the first frames are slow), so the
+        screen would just pop in. Until then the screen stays hidden."""
+        from paynet.ui import motion
+        if not motion.enabled():
+            return
+        from kivy.core.window import Window
+        self.sm.current_screen.opacity = 0
+
+        def _first_frame(*_):
+            Window.unbind(on_flip=_first_frame)
+            Clock.schedule_once(
+                lambda *_: self._animate_screen_in(self.sm.current), 0.05)
+
+        Window.bind(on_flip=_first_frame)
+
+    def _animate_screen_in(self, name):
+        from paynet.ui import motion
+        try:
+            screen = self.sm.get_screen(name)
+        except Exception:
+            return
+        content = screen.children[0] if screen.children else None
+        cascade = getattr(content, "animate_in", None)
+        if name == "home":
+            # Home cascades in the first time it appears (and after it is
+            # rebuilt for a new appearance); returning to it just fades.
+            if callable(cascade) and content is not getattr(
+                    self, "_home_cascaded", None):
+                self._home_cascaded = content
+                screen.opacity = 1
+                cascade()
+            else:
+                motion.enter(screen, rise=0, duration=motion.BASE)
+        elif callable(cascade):
+            screen.opacity = 1
+            cascade()
+        else:
+            motion.enter(screen, rise=22, duration=motion.SLOW,
+                         transition=motion.EASE_EMPHASIZED)
+
+    def _remove_overlay(self, widget):
+        """Animate an overlay out, then take it off the root."""
+        from paynet.ui import motion
+        if widget is None:
+            return
+        motion.leave(widget, drop=10,
+                     on_complete=lambda: (self._root.remove_widget(widget)
+                                          if widget.parent is not None
+                                          else None))
+
     def _show_selected(self, transaction):
         if self._detail_overlay is not None:
-            self._root.remove_widget(self._detail_overlay)
+            self._remove_overlay(self._detail_overlay)
             self._detail_overlay = None
         if transaction is not None:
             vm = self.container.transaction_view_model
@@ -521,6 +578,9 @@ class PayNetApp(App):
             self._detail_overlay.size = self._root.size
             self._detail_overlay.pos = self._root.pos
             self._root.add_widget(self._detail_overlay)
+            animate_in = getattr(self._detail_overlay, "animate_in", None)
+            if callable(animate_in):
+                animate_in()
 
     def _open_transaction(self, payment):
         self.container.transaction_view_model.select_transaction(payment.id)
@@ -585,28 +645,28 @@ class PayNetApp(App):
         self.sm.current = "home"
 
     def _show_toast(self, message):
-        # Toast port: transient bottom bar, same shape as the history
-        # screen's snackbar.
-        if getattr(self, "_toast", None) is not None:
-            self._root.remove_widget(self._toast)
-        bar = FloatLayout(size_hint=(None, None), size=(dp(300), dp(44)))
-        with bar.canvas.before:
-            KvColor(rgba=theme.MEDIUM_GRAY)
-            bar._bg = RoundedRectangle(radius=[dp(12)])
-        bar.bind(pos=lambda w, _: setattr(w._bg, "pos", w.pos),
-                 size=lambda w, _: setattr(w._bg, "size", w.size))
-        bar.add_widget(Label(text=message, font_size="13sp",
-                             color=(1, 1, 1, 1)))
-        bar.center_x = self._root.center_x
-        bar.y = self._root.y + dp(24)
-        self._toast = bar
-        self._root.add_widget(bar)
-        Clock.schedule_once(self._dismiss_toast, 3)
+        """A short message above the bottom edge; a newer one replaces the
+        one on screen."""
+        from paynet.ui.toast import Toast
+        current = getattr(self, "_toast", None)
+        if current is not None:
+            current.dismiss()
+
+        def _gone(toast):
+            if getattr(self, "_toast", None) is toast:
+                self._toast = None
+
+        toast = Toast(message, on_gone=_gone)
+        self._toast = toast
+        self._root.add_widget(toast)
+        toast.place((self._root.x, self._root.y, self._root.width,
+                     self._root.height))
+        toast.show()
 
     def _dismiss_toast(self, *_):
-        if getattr(self, "_toast", None) is not None:
-            self._root.remove_widget(self._toast)
-            self._toast = None
+        toast = getattr(self, "_toast", None)
+        if toast is not None:
+            toast.dismiss()
 
     def _open_pay_contact(self):
         if getattr(self, "_pay_contact", None) is not None:
@@ -619,11 +679,14 @@ class PayNetApp(App):
         self._pay_contact.size = self._root.size
         self._pay_contact.pos = self._root.pos
         self._root.add_widget(self._pay_contact)
+        self._pay_contact.animate_in()
 
     def _close_pay_contact(self):
-        if getattr(self, "_pay_contact", None) is not None:
-            self._root.remove_widget(self._pay_contact)
+        dialog = getattr(self, "_pay_contact", None)
+        if dialog is not None:
             self._pay_contact = None
+            dialog.animate_out(lambda: self._root.remove_widget(dialog)
+                               if dialog.parent is not None else None)
 
     def _confirm_pay_contact(self, phone, amount, name):
         self._close_pay_contact()

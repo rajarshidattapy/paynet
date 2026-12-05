@@ -19,7 +19,6 @@ UPI_123 fallback recipient is injected.
 from datetime import datetime
 from typing import Optional, Tuple
 
-from kivy.animation import Animation
 from kivy.graphics import Color as KvColor, Ellipse, RoundedRectangle
 from kivy.metrics import dp
 from kivy.uix.boxlayout import BoxLayout
@@ -281,15 +280,22 @@ class PaymentResultScreen(FloatLayout):
         return widget
 
     def _animate(self):
-        for index, widget in enumerate(self._animated):
-            Animation.cancel_all(widget)
+        """The status circle springs in, then the copy, details and Done
+        rise into place one after another (shared PayNet motion)."""
+        from paynet.ui import motion
+        for widget in self._animated:
+            motion.cancel(widget)
             widget.opacity = 0
-            if self._animations_enabled:
-                (Animation(opacity=1, duration=ENTRY_DURATION_MS / 1000,
-                           t="out_cubic",
-                           d=index * ENTRY_STAGGER_MS / 1000)).start(widget)
-            else:
+        if not self._animations_enabled or not motion.enabled():
+            for widget in self._animated:
                 widget.opacity = 1
+            return
+        if not self._animated:
+            return
+        circle, rest = self._animated[0], self._animated[1:]
+        motion.pop(circle, scale_from=0.5)
+        motion.stagger(rest, start=0.12, step=ENTRY_STAGGER_MS / 1000,
+                       duration=ENTRY_DURATION_MS / 1000)
 
 
 def _spacer(height_dp):

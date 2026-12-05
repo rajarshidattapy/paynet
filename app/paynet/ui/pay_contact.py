@@ -28,6 +28,7 @@ from paynet.ui.history import _Divider
 from paynet.ui.home import Glyph
 from paynet.ui.home_legacy import _IconButton, _TextLink, _left_label, _white
 from paynet.utils import phone as phone_input
+from paynet.ui import motion
 
 # -- strings.xml ---------------------------------------------------------------
 STR_TITLE = "Pay a contact"
@@ -233,6 +234,9 @@ class _Field(FloatLayout):
     """OutlinedTextField port: label above, rounded outline, single-line
     input. The error state recolors the outline."""
 
+    # _redraw_outline clears canvas.before: opacity-only motion.
+    _paynet_no_transform = True
+
     HEIGHT = 64
     HELP_HEIGHT = 30
 
@@ -397,6 +401,22 @@ class PayContactDialog(FloatLayout):
 
     # -- field wiring -----------------------------------------------------------
 
+
+    # -- motion ----------------------------------------------------------------
+
+    def animate_in(self):
+        """Scrim fades up while the card rises and settles."""
+        from paynet.ui import motion
+        self._scrim.opacity = 0
+        motion.fade(self._scrim, 1, duration=motion.BASE)
+        motion.enter(self._card, rise=20, scale_from=0.96,
+                     duration=motion.SLOW, transition=motion.EASE_EMPHASIZED)
+
+    def animate_out(self, on_complete):
+        from paynet.ui import motion
+        motion.fade(self._scrim, 0, duration=motion.FAST)
+        motion.leave(self._card, drop=12, scale_to=0.97,
+                     duration=motion.FAST, on_complete=on_complete)
     def _phone_changed(self, _input, text):
         accepted = self.state.update_phone(text)
         if accepted != text:
@@ -549,6 +569,7 @@ class _ContactRow(ButtonBehavior, FloatLayout):
 
     def __init__(self, contact, palette, on_press, **kwargs):
         super().__init__(**kwargs)
+        motion.press_feedback(self)  # dim while held
         self._on_press = on_press
         with self.canvas.before:
             Color(rgba=theme.MEDIUM_GRAY)

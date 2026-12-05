@@ -30,6 +30,7 @@ from paynet.settings import (BANKS, GITHUB_URL, SIM_NAMES, VERSION_NAME,
                              SettingsRowStyle, SettingsViewModel, sim_name)
 from paynet.ui.home import Glyph
 from paynet.ui.home_appearance import HomeAppearance
+from paynet.ui import motion
 
 # Section + row copy (settings_refinement_strings.xml / strings.xml).
 SECTION_APPEARANCE = "Appearance"
@@ -96,6 +97,7 @@ class _BackButton(ButtonBehavior, BoxLayout):
         kwargs.setdefault("height", dp(48))
         kwargs.setdefault("spacing", dp(6))
         super().__init__(**kwargs)
+        motion.press_feedback(self)  # dim while held
         self._on_back = on_back
         arrow = FloatLayout(size_hint=(None, None), size=(dp(20), dp(20)),
                             pos_hint={"center_y": 0.5})
@@ -124,6 +126,7 @@ class _Row(ButtonBehavior, BoxLayout):
         kwargs.setdefault("spacing", dp(16))
         kwargs.setdefault("padding", (dp(16), dp(16), dp(16), dp(16)))
         super().__init__(**kwargs)
+        motion.press_feedback(self)  # dim while held
         self._on_click = on_click
         accent = accent or theme.VIOLET_ACCENT_THEME
         destructive = style == SettingsRowStyle.DESTRUCTIVE
@@ -284,6 +287,19 @@ class _Sheet(FloatLayout):
     def add_content(self, widget):
         self._content.add_widget(widget)
 
+    # -- motion ------------------------------------------------------------------
+
+    def animate_in(self):
+        """Scrim fades up while the card slides up from the bottom edge."""
+        motion.fade(self, 1, duration=motion.BASE)
+        travel = max(self._card.height, dp(240))
+        motion.slide_up(self._card, travel, duration=motion.SLOW)
+
+    def animate_out(self, on_complete):
+        motion.fade(self, 0, duration=motion.BASE)
+        motion.leave(self._card, drop=self._card.height / dp(1) * 0.35,
+                     duration=motion.BASE, on_complete=on_complete)
+
     def on_touch_down(self, touch):
         if self._dismiss_enabled and not self._card.collide_point(*touch.pos):
             self._on_dismiss()
@@ -330,6 +346,7 @@ class _ChoiceRow(ButtonBehavior, BoxLayout):
         kwargs.setdefault("spacing", dp(12))
         kwargs.setdefault("padding", (dp(16), dp(14), dp(16), dp(14)))
         super().__init__(**kwargs)
+        motion.press_feedback(self)  # dim while held
         self._on_click = on_click
         accent = accent or theme.VIOLET_ACCENT_THEME
         texts = BoxLayout(orientation="vertical", spacing=dp(4))
@@ -409,6 +426,8 @@ class SettingsScreen(FloatLayout):
         self._close_sheet()
         self._column.clear_widgets()
         self._build()
+        # Section headers and cards cascade in, top to bottom.
+        motion.stagger(list(reversed(self._column.children)), step=0.03)
 
     # -- construction ---------------------------------------------------------
 
@@ -627,11 +646,18 @@ class SettingsScreen(FloatLayout):
             sheet.add_content(buttons)
         self._sheet = sheet
         self.add_widget(sheet)
+        sheet.opacity = 0
+        # The card's height settles after the first layout pass.
+        Clock.schedule_once(lambda _dt: sheet.animate_in(), 0)
+        if not motion.enabled():
+            sheet.animate_in()
 
     def _close_sheet(self):
-        if self._sheet is not None:
-            self.remove_widget(self._sheet)
+        sheet = self._sheet
+        if sheet is not None:
             self._sheet = None
+            sheet.animate_out(lambda: self.remove_widget(sheet)
+                              if sheet.parent is self else None)
 
     # -- actions ---------------------------------------------------------------------
 

@@ -75,8 +75,9 @@ def _screen(transactions=(), on_delete=None):
 
 
 def test_status_label_mapping():
-    assert status_label("USER_CONFIRMED") == "✓ Confirmed by you"
-    assert status_label("USER_NOT_CONFIRMED") == "✕ Not confirmed by you"
+    # No ✓/✕ prefix: Roboto lacks both glyphs (they drew as boxes).
+    assert status_label("USER_CONFIRMED") == "Confirmed by you"
+    assert status_label("USER_NOT_CONFIRMED") == "Not confirmed by you"
     assert status_label("SUCCESS") == "Success"
     assert status_label("completed") == "Success"
     assert status_label("UNVERIFIED") == "Unverified"

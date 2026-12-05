@@ -36,7 +36,9 @@ from kivy.uix.widget import Widget
 
 from .. import theme
 from ..db.models import PaymentDetails, PaymentStatus
+from ..utils.currency import inr
 from ..utils.dates import format_date
+from paynet.ui import motion
 
 # strings.xml values used on this screen.
 STR_TAGLINE = "UPI payments, even offline"
@@ -214,10 +216,16 @@ class Glyph(Widget):
             elif self._kind == "receipt":
                 Line(rounded_rectangle=(x + w * .2, y + h * .1, w * .6, h * .8, w * .08), width=lw)
             elif self._kind == "flash":
-                # Lightning bolt (torch toggle), a thick zigzag strip.
-                Line(points=[x + w * .56, y + h * .88, x + w * .34, y + h * .47,
-                             x + w * .52, y + h * .47, x + w * .44, y + h * .12],
-                     width=lw * 1.4, cap="round", joint="round")
+                # Lightning bolt (torch toggle): a filled six-point bolt, as
+                # four triangles. (A thick zigzag line read as a blob.)
+                def p(px, py):
+                    return [x + w * px, y + h * py]
+                a, b, c = p(.62, .90), p(.30, .47), p(.49, .47)
+                d, e, f = p(.40, .10), p(.71, .55), p(.52, .55)
+                Triangle(points=a + b + f)
+                Triangle(points=b + c + f)
+                Triangle(points=c + d + e)
+                Triangle(points=c + e + f)
             elif self._kind == "gallery":
                 # Framed picture (pick from gallery): frame, sun, mountain.
                 # NOTE: extra 2-point Line segments batched with the frame fill
@@ -317,6 +325,7 @@ class ActionTile(ButtonBehavior, RoundedBox):
                  enabled: bool = True, corner: float = 28, round_tile: bool = False,
                  icon_fraction: float = 0.42, on_press=None, **kwargs):
         super().__init__(bg=bg, radius=corner, **kwargs)
+        motion.press_feedback(self)  # dim while held
         self.label_text = label
         self.state_text = state
         self.disabled = not enabled
@@ -411,11 +420,13 @@ class BrandCard(RoundedBox):
 
 
 class PaymentRow(ButtonBehavior, BoxLayout):
-    """ModernPaymentRow: recipient + date left, status glyph right."""
+    """ModernPaymentRow: recipient + date left; amount and a status line in
+    the status colour right (a bare arrow told the user nothing)."""
 
     def __init__(self, payment: PaymentDetails, on_press=None, **kwargs):
         super().__init__(orientation="horizontal", size_hint_y=None, height=dp(90),
                          padding=[0, dp(16), 0, dp(16)], spacing=dp(12), **kwargs)
+        motion.press_feedback(self)  # dim while held
         self.payment = payment
         self._on_press = on_press
 
@@ -436,17 +447,38 @@ class PaymentRow(ButtonBehavior, BoxLayout):
         self.add_widget(text_col)
 
         if payment.userConfirmed is None:
-            kind = "arrow"
             self.status_text = self._status_label(payment)
+            tone = self._status_tone(payment)
         elif payment.userConfirmed:
-            kind = "check"
             self.status_text = STR_CONFIRMED
+            tone = theme.STATUS_SUCCESS
         else:
-            kind = "close"
             self.status_text = STR_NOT_CONFIRMED
-        status = Glyph(kind, theme.HOME_HISTORY_MUTED, size_hint=(None, None),
-                       size=(dp(16), dp(16)), pos_hint={"center_y": 0.5})
-        self.add_widget(status)
+            tone = theme.STATUS_ERROR
+
+        side = BoxLayout(orientation="vertical", spacing=dp(4),
+                         size_hint_x=None, width=dp(128))
+        amount = Label(
+            text=("₹" + inr(payment.amount)) if payment.amountRecorded else "—",
+            color=theme.HOME_HISTORY_TEXT, font_size="17sp", bold=True,
+            halign="right", valign="middle")
+        status = Label(text=self.status_text, color=tone, font_size="12sp",
+                       halign="right", valign="middle", shorten=True,
+                       shorten_from="right")
+        for lbl in (amount, status):
+            lbl.bind(width=lambda w, _: setattr(w, "text_size", (w.width, None)))
+            side.add_widget(lbl)
+        self.add_widget(side)
+
+    @staticmethod
+    def _status_tone(payment: PaymentDetails):
+        if payment.status == PaymentStatus.COMPLETED:
+            return theme.STATUS_SUCCESS
+        if payment.status == PaymentStatus.FAILED:
+            return theme.STATUS_ERROR
+        if payment.status == PaymentStatus.PENDING:
+            return theme.STATUS_WARNING
+        return theme.HOME_HISTORY_MUTED
 
     @staticmethod
     def _status_label(payment: PaymentDetails) -> str:
@@ -554,8 +586,11 @@ class ModernHistoryPanel(RoundedBox):
             )
             self._rows.add_widget(empty)
             return
-        for payment in payments:
-            self._rows.add_widget(PaymentRow(payment, on_press=self._on_transaction))
+        rows = [PaymentRow(payment, on_press=self._on_transaction)
+                for payment in payments]
+        for row in rows:
+            self._rows.add_widget(row)
+        motion.stagger(rows, start=0.05)
 
 
 class _TextButton(ButtonBehavior, Label):
@@ -564,6 +599,7 @@ class _TextButton(ButtonBehavior, Label):
         kwargs.setdefault("font_size", "12.5sp")
         kwargs.setdefault("size_hint", (None, None))
         super().__init__(text=text, **kwargs)
+        motion.press_feedback(self)  # dim while held
         self._on_press = on_press
         self.height = height or dp(44)
         self.bind(texture_size=self._sync_width)
@@ -659,6 +695,13 @@ class HomeScreen(FloatLayout):
 
         self.bind(size=self._relayout, pos=self._relayout)
         self._relayout()
+
+    def animate_in(self):
+        """Launch cascade: brand card, the two action tiles, then the
+        recent-payments panel."""
+        motion.stagger([self.brand_card, self.send_tile, self.scan_tile,
+                        self.history_panel], rise=20, step=0.06,
+                       duration=motion.SLOW)
 
     def _scan_state(self) -> str:
         if self.is_scanning:

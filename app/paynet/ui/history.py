@@ -28,6 +28,7 @@ from paynet.ui.home_legacy import _IconButton, _TextLink, _left_label, _white
 from paynet.ui.presentation import historical_date_label, matches_search
 from paynet.utils.currency import inr
 from paynet.utils.dates import format_full_date, format_time
+from paynet.ui import motion
 
 # -- strings.xml -------------------------------------------------------------
 STR_TITLE = "Transactions"
@@ -64,8 +65,10 @@ STR_DELETE_EXPLANATION = ("This removes the record from this device. It cannot "
 STR_CANCEL = "Cancel"
 
 STATUS_LABELS = {
-    "USER_CONFIRMED": "✓ Confirmed by you",
-    "USER_NOT_CONFIRMED": "✕ Not confirmed by you",
+    # No ✓/✕ prefix: Roboto has neither glyph, they rendered as boxes, and
+    # the chip colour already carries the meaning.
+    "USER_CONFIRMED": "Confirmed by you",
+    "USER_NOT_CONFIRMED": "Not confirmed by you",
     "UNVERIFIED": "Unverified",
     "NEEDS_REVIEW": "Check",
     "CANCELLED": "Cancelled",
@@ -176,6 +179,7 @@ class HistoryRow(ButtonBehavior, FloatLayout):
 
     def __init__(self, transaction: Transaction, on_press=None, **kwargs):
         super().__init__(**kwargs)
+        motion.press_feedback(self)  # dim while held
         self.transaction = transaction
         self._on_press = on_press
         display = transaction.recipient_label or STR_RECIPIENT_UNKNOWN
@@ -458,6 +462,7 @@ class HistoryScreen(FloatLayout):
         return holder
 
     def _show_loading(self):
+        self._list_visible = False
         self._clear_content()
         col = self._center_column()
         # DEVIATION: an ellipsis label stands in for the
@@ -467,6 +472,7 @@ class HistoryScreen(FloatLayout):
                              size_hint_y=None, height=dp(52)))
 
     def _show_error(self):
+        self._list_visible = False
         self._clear_content()
         col = self._center_column()
         col.add_widget(self._state_icon(theme.STATUS_ERROR))
@@ -481,6 +487,7 @@ class HistoryScreen(FloatLayout):
         col.add_widget(retry)
 
     def _show_empty(self):
+        self._list_visible = False
         self._clear_content()
         col = self._center_column()
         col.add_widget(self._state_icon(theme.TEXT_LIGHT_GRAY))
@@ -519,6 +526,11 @@ class HistoryScreen(FloatLayout):
                     inner.add_widget(_Divider(theme.DARK_GRAY))
         scroll.add_widget(inner)
         self._content.add_widget(scroll)
+        # Rows stagger in when the list first appears, not on every
+        # rebuild (search re-filters on each keystroke).
+        if not getattr(self, "_list_visible", False):
+            motion.stagger(list(reversed(inner.children)), step=0.025)
+        self._list_visible = True
 
     def _rebuild(self):
         state = self._vm.history_state.value
@@ -549,11 +561,14 @@ class HistoryScreen(FloatLayout):
         self._detail.size = self.size
         self._detail.pos = self.pos
         self.add_widget(self._detail)
+        self._detail.animate_in()
 
     def _close_detail(self, *_):
-        if self._detail is not None:
-            self.remove_widget(self._detail)
+        detail = self._detail
+        if detail is not None:
             self._detail = None
+            motion.leave(detail, drop=10, on_complete=lambda: (
+                self.remove_widget(detail) if detail.parent is self else None))
 
     def _delete_and_close(self, transaction):
         if self._on_delete is not None:
@@ -612,6 +627,7 @@ class _DetailRow(ButtonBehavior, FloatLayout):
 
     def __init__(self, icon_kind, label, value, palette, on_copy=None, **kwargs):
         super().__init__(**kwargs)
+        motion.press_feedback(self)  # dim while held
         self._on_copy = on_copy
         row = BoxLayout(orientation="horizontal", spacing=dp(12),
                         padding=[dp(18), dp(14)],
@@ -735,6 +751,12 @@ class TransactionDetailView(FloatLayout):
             size=(dp(40), dp(40))))
         self.add_widget(back_anchor)
 
+
+    def animate_in(self):
+        """Rise in over whatever screen is underneath."""
+        from paynet.ui import motion
+        motion.enter(self, rise=24, duration=motion.SLOW,
+                     transition=motion.EASE_EMPHASIZED)
     def _fields(self):
         tx = self.transaction
         fields = [
@@ -784,6 +806,7 @@ class _DialogAction(ButtonBehavior, FloatLayout):
 
     def __init__(self, text, palette, on_press=None, **kwargs):
         super().__init__(**kwargs)
+        motion.press_feedback(self)  # dim while held
         self._on_press = on_press
         with self.canvas.before:
             Color(rgba=palette.primary_dark)

@@ -28,6 +28,7 @@ from paynet import onboarding
 from paynet.ui.home import Glyph, _gradient_texture
 from paynet.ui.home_appearance import HomeAppearance
 from paynet.ui.onboarding import OnboardingPage, _spacer
+from paynet.ui import motion
 
 APPEARANCE_TITLE = "Make it yours."
 APPEARANCE_SUBTITLE = "Choose your home screen.\nYou can change it in Settings."
@@ -117,6 +118,7 @@ class _AppearanceChoice(ButtonBehavior, BoxLayout):
         kwargs.setdefault("spacing", dp(20))
         kwargs.setdefault("padding", (dp(18), dp(18), dp(18), dp(18)))
         super().__init__(**kwargs)
+        motion.press_feedback(self)  # dim while held
         self._on_click = on_click
         with self.canvas.before:
             KvColor(rgba=theme.ONBOARDING_SURFACE)

@@ -22,6 +22,7 @@ from kivy.clock import Clock
 import logging
 
 from kivy.graphics import Color, Line, RoundedRectangle
+from kivy.graphics.texture import Texture
 from kivy.graphics import Ellipse, PopMatrix, PushMatrix, Rectangle, Rotate
 from kivy.metrics import dp
 from kivy.uix.boxlayout import BoxLayout
@@ -36,6 +37,7 @@ from paynet.qr.live import LiveQrScanner
 from paynet.qr.scanner import QRScannerController
 from paynet.ui.home import Glyph
 from paynet.utils.currency import inr
+from paynet.ui import motion
 
 log = logging.getLogger("paynet.ui.qr_scanner")
 
@@ -44,11 +46,16 @@ BUTTON_BG = (0x1C / 255, 0x1C / 255, 0x1C / 255, 0.8)   # #CC1C1C1C
 BUTTON_STROKE = (1, 1, 1, 0x1A / 255)    # #1AFFFFFF
 FLASH_ACTIVE = (0x4A / 255, 0x90 / 255, 0xE2 / 255, 1)  # #FF4A90E2
 FLASH_ACTIVE_STROKE = (1, 1, 1, 0x33 / 255)
-BANNER_BG = (0xE6 / 255, 0x17 / 255, 0x17 / 255, 0x19 / 255)  # #E6171719
+# #E6171719 is ARGB: 90% opaque near-black. (It was ported as RGBA, which
+# made the banner 10% opaque and its text hard to read over the camera.)
+BANNER_BG = (0x17 / 255, 0x17 / 255, 0x19 / 255, 0xE6 / 255)
 TERMINATE_BG = (0xBC / 255, 0x33 / 255, 0x45 / 255, 1)  # #BC3345
-CARD_BG = (0xF5 / 255, 0xF5 / 255, 0xF5 / 255, 1)  # instructions gradient center
-CARD_TEXT = (0, 0, 0, 1)
-STEP_TEXT = (0x2E / 255, 0x2B / 255, 0x3D / 255, 1)  # divider_dark
+# The steps card sits on the black waiting screen: an elevated dark card
+# with light text reads calmly; the old pale-grey slab glared.
+CARD_BG = (0x17 / 255, 0x16 / 255, 0x1F / 255, 1)   # theme.DARK_GRAY
+CARD_TEXT = (1, 1, 1, 1)
+STEP_TEXT = (0xC9 / 255, 0xC6 / 255, 0xD6 / 255, 1)  # theme.TEXT_PALE
+SCAN_LINE = (0x8B / 255, 0x7C / 255, 0xFF / 255)     # violet header start
 WHITE = (1, 1, 1, 1)
 ERROR_RED = (1, 0x44 / 255, 0x44 / 255, 1)  # holo_red_light
 
@@ -120,6 +127,7 @@ class _CircleButton(ButtonBehavior, FloatLayout):
                  on_press=None, **kwargs):
         super().__init__(size_hint=(None, None),
                          size=(dp(diameter_dp), dp(diameter_dp)), **kwargs)
+        motion.press_feedback(self)  # dim while held
         self._has_stroke = stroke is not None
         with self.canvas.before:
             # The outline is a ring: a full-size ellipse in the stroke color
@@ -152,12 +160,75 @@ class _CircleButton(ButtonBehavior, FloatLayout):
                              self.height - 2 * inset)
 
 
+class _ScanLine(Widget):
+    """A violet line sweeping up and down inside the frame, trailing a soft
+    glow, so the live scanner visibly looks for a code."""
+
+    INSET = 18  # dp from the frame edge
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self._loop = motion.Loop(period=1.8)
+        glow = Texture.create(size=(1, 32), colorfmt="rgba")
+        r, g, b = (int(c * 255) for c in SCAN_LINE)
+        buf = bytearray()
+        for i in range(32):  # transparent at the bottom row -> 45% at the top
+            buf += bytes((r, g, b, int(115 * (i / 31) ** 2)))
+        glow.blit_buffer(bytes(buf), colorfmt="rgba", bufferfmt="ubyte")
+        with self.canvas:
+            Color(1, 1, 1, 1)
+            self._glow = Rectangle(texture=glow)
+            Color(*SCAN_LINE, 1)
+            self._line = RoundedRectangle(radius=[dp(1)])
+        self._direction = 1
+        self._last = 0.0
+        self._loop.bind(progress=self._place)
+        self.bind(pos=self._place, size=self._place)
+        self._place()
+
+    def start(self):
+        self._loop.start()
+
+    def stop(self):
+        self._loop.stop()
+
+    def _place(self, *_):
+        progress = self._loop.progress
+        # The glow trails behind the direction of travel.
+        if progress > self._last + 1e-4:
+            self._direction = 1
+        elif progress < self._last - 1e-4:
+            self._direction = -1
+        self._last = progress
+        inset = dp(self.INSET)
+        left = self.x + inset
+        width = max(0, self.width - 2 * inset)
+        y = self.y + inset + progress * max(0, self.height - 2 * inset)
+        self._line.pos = (left, y - dp(1))
+        self._line.size = (width, dp(2))
+        glow_h = dp(36)
+        if self._direction > 0:
+            self._glow.pos = (left, y - glow_h)
+            self._glow.size = (width, glow_h)
+            self._glow.tex_coords = (0, 0, 1, 0, 1, 1, 0, 1)
+        else:
+            self._glow.pos = (left, y)
+            self._glow.size = (width, glow_h)
+            self._glow.tex_coords = (0, 1, 1, 1, 1, 0, 0, 0)
+
+
 class _ScannerFrame(FloatLayout):
-    """The 260dp frame with four white rounded corner brackets."""
+    """The 260dp frame with four white rounded corner brackets and the
+    sweeping scan line."""
+
+    # _redraw clears canvas.before: opacity-only motion for this widget.
+    _paynet_no_transform = True
 
     def __init__(self, **kwargs):
         super().__init__(size_hint=(None, None), size=(dp(FRAME_DP),
                                                        dp(FRAME_DP)), **kwargs)
+        self.scan_line = _ScanLine(size_hint=(1, 1), pos_hint={"x": 0, "y": 0})
+        self.add_widget(self.scan_line)
         self.bind(pos=self._redraw, size=self._redraw)
         self._redraw()
 
@@ -397,7 +468,7 @@ class QRScannerScreen(Screen):
             self._card_bg, "pos", w.pos), size=lambda w, _: setattr(
             self._card_bg, "size", w.size))
         self._steps_title = Label(text=STR_STEPS_TITLE, bold=True,
-                                  font_size="32sp", color=CARD_TEXT,
+                                  font_size="26sp", color=CARD_TEXT,
                                   size_hint=(1, 1), pos_hint={"x": 0, "y": 0})
         self._steps = BoxLayout(orientation="vertical", size_hint=(1, 1),
                                 pos_hint={"x": 0, "y": 0},
@@ -416,20 +487,25 @@ class QRScannerScreen(Screen):
         self._root.add_widget(self._instructions)
 
         # Status text under the instructions card.
+        # size_hint None: with the default (1, 1) the root stretched these
+        # labels to full-screen size and their text centred off-screen.
         self._status = Label(text="", font_size="16sp", color=WHITE,
-                             halign="center", valign="middle")
+                             halign="center", valign="middle",
+                             size_hint=(None, None))
         self._status.bind(size=lambda w, s: setattr(w, "text_size", s))
         self._status.opacity = 0
         self._root.add_widget(self._status)
 
         # Progress (ellipsis stands in for the circular ProgressBar).
-        self._progress = Label(text="…", font_size="40sp", color=WHITE)
+        self._progress = Label(text="…", font_size="40sp", color=WHITE,
+                               size_hint=(None, None), size=(dp(80), dp(60)))
         self._progress.opacity = 0
         self._root.add_widget(self._progress)
 
         # What the scanned QR said about the payee (waiting screen).
         self._payee = Label(text="", font_size="16sp", color=WHITE,
-                            halign="center", valign="top", markup=True)
+                            halign="center", valign="top", markup=True,
+                            size_hint=(None, None))
         self._payee.bind(size=lambda w, s: setattr(w, "text_size", s))
         self._payee.opacity = 0
         self._root.add_widget(self._payee)
@@ -570,6 +646,7 @@ class QRScannerScreen(Screen):
         """The screen is going away: stop the scan thread and release the
         camera so the dialer and other apps can use it."""
         self._disposed = True
+        self._frame.scan_line.stop()
         self._close_camera()
         if self._live is not None:
             self._live.shutdown()
@@ -594,10 +671,18 @@ class QRScannerScreen(Screen):
         self._btn_close.disabled = False
         self._show_widget(self._progress, False)
         self._show_widget(self._status, False)
+        was_visible = self._banner_visible
         self._show_widget(self._banner, True)
+        if not was_visible:
+            motion.enter(self._banner, rise=16, duration=motion.BASE,
+                         transition=motion.EASE_EMPHASIZED)
 
     def hide_invalid_banner(self):
-        self._show_widget(self._banner, False)
+        if not self._banner_visible:
+            return
+        self._banner_visible = False
+        self._banner.disabled = True
+        motion.fade(self._banner, 0, duration=motion.BASE)
 
     def show_black_screen(self, status_text):
         self.controller.qr_guide_visible = True
@@ -615,8 +700,10 @@ class QRScannerScreen(Screen):
         self._show_widget(self._status, True)
         self._show_widget(self._btn_terminate, True)
         self._btn_terminate.disabled = False
-        # Expand the instructions into the step list after 4 seconds (a
-        # delayed swap instead of the cross-fade).
+        self._frame.scan_line.stop()
+        motion.stagger([self._instructions, self._status, self._btn_terminate],
+                       rise=18, step=0.06, duration=motion.SLOW)
+        # Expand the instructions into the step list after 4 seconds.
         self._scheduler.post_delayed(
             "expand_instructions", qr.INSTRUCTIONS_EXPAND_DELAY_MS,
             self._expand_instructions)
@@ -624,8 +711,11 @@ class QRScannerScreen(Screen):
     def _expand_instructions(self):
         if not self._instructions_visible:
             return
-        self._steps_title.opacity = 0
+        # Cross-fade: the title steps aside, then the steps cascade in.
+        motion.fade(self._steps_title, 0, duration=motion.FAST)
         self._steps.opacity = 1
+        motion.stagger(list(reversed(self._steps.children)),
+                       start=motion.FAST, step=0.05, rise=8)
 
     def update_status(self, text, error=False):
         self._status.text = text
@@ -655,6 +745,8 @@ class QRScannerScreen(Screen):
         self._btn_close.disabled = False
         self.is_flash_on = False
         self._btn_flash.set_bg(BUTTON_BG, BUTTON_STROKE)
+        self._frame.scan_line.start()
+        motion.enter(self._frame, rise=0, duration=motion.BASE)
         self.resume_live_scanning()
 
     def show_gallery_reading(self, text):
@@ -690,6 +782,7 @@ class QRScannerScreen(Screen):
             lines.append(_escape(upi_data.transaction_note))
         self._payee.text = "\n".join(lines)
         self._show_widget(self._payee, True)
+        motion.enter(self._payee, delay=0.14, rise=12, duration=motion.SLOW)
 
     def stop_live_analysis(self):
         # Release the camera outright: a payment hands the phone to the
@@ -737,6 +830,8 @@ class QRScannerScreen(Screen):
 
     def on_enter(self, *args):
         # The camera starts once the screen is actually showing.
+        if not self.controller.has_payment_in_progress():
+            self._frame.scan_line.start()
         self.resume_live_scanning()
 
     def on_leave(self, *args):
